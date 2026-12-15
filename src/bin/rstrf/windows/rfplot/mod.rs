@@ -14,7 +14,10 @@ use rfd::AsyncFileDialog;
 use rstrf::{
     async_cache::AsyncCache,
     colormap::Colormap,
-    coord::{DataRelativeToDataNormalized, data_normalized, data_relative, plot_area},
+    coord::{
+        DataNormalizedToDataRelative, DataRelativeToDataNormalized, IndexTransform,
+        data_normalized, data_relative, plot_area,
+    },
     menu::MenuItem,
     orbit::{self, Site},
     signal,
@@ -457,26 +460,38 @@ impl State {
                     let track_points = self.marks.track_points().to_vec();
                     let sigma = self.detection.signal_sigma;
                     let track_bw = self.detection.track_bw;
+                    let doppler = self.doppler_correction().map(|dc| dc.y_ranges.clone());
                     Task::future(async move {
                         tokio::task::spawn_blocking(move || {
-                            todo!();
-                            // let signals = signal::find_signals(
-                            //     &spectrogram,
-                            //     &track_points,
-                            //     track_bw,
-                            //     signal::SignalDetectionMethod::FitTrace { sigma },
-                            // );
-                            // let signals = match signals {
-                            //     Err(e) => {
-                            //         log::error!("Error finding signals: {}", e);
-                            //         Vec::new()
-                            //     }
-                            //     Ok(signals) => {
-                            //         log::info!("Found {} signal peaks", signals.len());
-                            //         signals
-                            //     }
-                            // };
-                            // MarksMsg::FoundSignals(signals).into()
+                            let doppler = doppler.as_deref();
+                            let dn = DataRelativeToDataNormalized::new(&spectrogram.bounds());
+                            let tf = IndexTransform::new(spectrogram.shape(), doppler.as_deref());
+                            let track_points: Vec<_> = track_points
+                                .into_iter()
+                                .map(|p| p * dn * tf.clone())
+                                .collect();
+                            let signals = signal::find_signals(
+                                &spectrogram,
+                                doppler,
+                                &track_points,
+                                track_bw,
+                                signal::SignalDetectionMethod::FitTrace { sigma },
+                            );
+                            let signals = match signals {
+                                Err(e) => {
+                                    log::error!("Error finding signals: {}", e);
+                                    Vec::new()
+                                }
+                                Ok(signals) => {
+                                    log::info!("Found {} signal peaks", signals.len());
+                                    signals
+                                }
+                            };
+                            let dr = DataNormalizedToDataRelative::new(&spectrogram.bounds());
+                            let tf = IndexTransform::new(spectrogram.shape(), doppler);
+                            let signals =
+                                signals.into_iter().map(|p| p * tf.clone() * dr).collect();
+                            MarksMsg::FoundSignals(signals).into()
                         })
                         .await
                         .unwrap()

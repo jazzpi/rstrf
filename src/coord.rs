@@ -5,7 +5,7 @@ use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
 
 use duplicate::{duplicate, duplicate_item};
 
-use crate::spectrogram::SpectrogramBounds;
+use crate::spectrogram::{self, Spectrogram, SpectrogramBounds};
 
 // TODO: Update docstrings to reflect Doppler-corrected/non-Doppler-corrected coords.
 #[duplicate_item(
@@ -14,7 +14,7 @@ use crate::spectrogram::SpectrogramBounds;
     [plot_area] ["Normalized coordinates in the spectrogram drawing area. Origin bottom-left, y grows upward."];
     [data_normalized] ["Normalized coordinates in the full spectrogram bounds. Origin `(start_time, center_freq - bw/2)`, y increases with frequency."];
     [data_relative] ["`(sec, Hz)` coordinates. Origin `(start_time, center_freq)`, y increases with frequency."];
-    [observed_normalized] ["Normalized coordinates in the full spectrogram bounds (as recorded, i.e. without Doppler correction). Origin `(start_time, center_freq - bw/2)`, y increases with frequency."]
+    [observed_index] ["Indices in the full spectrogram bounds as recorded."]
 )]
 #[doc = mod_doc]
 pub mod name {
@@ -64,7 +64,7 @@ pub mod name {
 }
 
 duplicate! {
-    [name; [screen]; [plot_area]; [data_normalized]; [data_relative]; [observed_normalized]]
+    [name; [screen]; [plot_area]; [data_normalized]; [data_relative]; [observed_index]]
 
     // Point
     impl Sub for name::Point {
@@ -186,58 +186,78 @@ duplicate! {
     }
 }
 
-// These are not affine transforms (unlike the other transforms), because the shift in frequency can
-// be different at each time slice.
+// Converting between `DataNormalized` and `ObservedIndex` is not an affine transform (unlike the
+// other transforms), because the shift in frequency can be different at each time slice.
 //
-// So they can't be represented by a Mat4; instead, we use [DopplerCorrection]'s `y_ranges`.
-#[derive(Debug, Clone, Copy)]
-pub struct DataNormalizedToObservedNormalized<'a>(Option<&'a [Vec2]>);
-#[derive(Debug, Clone, Copy)]
-pub struct ObservedNormalizedToDataNormalized<'a>(Option<&'a [Vec2]>);
+// So it can't be represented by a Mat4; instead, we use [DopplerCorrection]'s `y_ranges`. To keep
+// this distinction clear, this does not follow the `Mul<Transform>` pattern of the other
+// transforms.
+#[derive(Clone)]
+pub struct IndexTransform<'a> {
+    nslices: usize,
+    nchan: usize,
+    y_ranges: Option<&'a [Vec2]>,
+}
 
-impl Mul<DataNormalizedToObservedNormalized<'_>> for data_normalized::Point {
-    type Output = observed_normalized::Point;
-    fn mul(self, tf: DataNormalizedToObservedNormalized<'_>) -> Self::Output {
-        let offset = tf.0.map_or(0.0, |r| {
-            let idx = slice_index(self.0.x, r.len());
-            if let Some(idx) = idx { r[idx].x } else { 0.0 }
-        });
-        #[allow(clippy::suspicious_arithmetic_impl)]
-        observed_normalized::Point::new(self.0.x, self.0.y - offset)
+impl<'a> IndexTransform<'a> {
+    pub fn new((nslices, nchan): (usize, usize), y_ranges: Option<&'a [Vec2]>) -> Self {
+        Self {
+            nslices,
+            nchan,
+            y_ranges,
+        }
+    }
+
+    pub fn point_to_index(&self, point: observed_index::Point) -> (usize, usize) {
+        (
+            slice_index(point.0.x, self.nslices),
+            slice_index(point.0.y, self.nchan),
+        )
+    }
+
+    pub fn index_to_point(&self, t: usize, f: usize) -> observed_index::Point {
+        observed_index::Point::new(t as f32, f as f32)
     }
 }
 
-impl Mul<ObservedNormalizedToDataNormalized<'_>> for observed_normalized::Point {
+/// From a (non-normalized) coordinate, returns the corresponding index in a slice of length `len`,
+/// clamping to the range `[0, len-1]`.
+fn slice_index(x: f32, len: usize) -> usize {
+    (x.floor().max(0.0) as usize).min(len - 1)
+}
+
+/// Like `slice_index`, but takes a normalized coordinate in `[0, 1]`.
+fn slice_index_norm(x: f32, len: usize) -> usize {
+    slice_index(x * len as f32, len)
+}
+
+impl<'a> Mul<IndexTransform<'a>> for data_normalized::Point {
+    type Output = observed_index::Point;
+    fn mul(self, tf: IndexTransform<'a>) -> Self::Output {
+        let offset = tf
+            .y_ranges
+            .map(|r| r[slice_index_norm(self.0.x, tf.nslices)].x)
+            .unwrap_or(0.0);
+        observed_index::Point::new(
+            // TODO: This should take into account the actual slice lengths
+            self.0.x * tf.nslices as f32,
+            self.0.y * tf.nchan as f32 - offset,
+        )
+    }
+}
+
+impl<'a> Mul<IndexTransform<'a>> for observed_index::Point {
     type Output = data_normalized::Point;
-    fn mul(self, tf: ObservedNormalizedToDataNormalized<'_>) -> Self::Output {
-        let offset = tf.0.map_or(0.0, |r| {
-            let idx = slice_index(self.0.x, r.len());
-            if let Some(idx) = idx { r[idx].x } else { 0.0 }
-        });
-        #[allow(clippy::suspicious_arithmetic_impl)]
-        data_normalized::Point::new(self.0.x, self.0.y + offset)
-    }
-}
-
-fn slice_index(x: f32, len: usize) -> Option<usize> {
-    // TODO: This should take into account the actual slice lengths
-    let idx = (x * len as f32).floor() as isize;
-    if idx < 0 || idx >= len as isize {
-        None
-    } else {
-        Some(idx as usize)
-    }
-}
-
-impl<'a> DataNormalizedToObservedNormalized<'a> {
-    pub fn new(y_ranges: Option<&'a [Vec2]>) -> Self {
-        Self(y_ranges)
-    }
-}
-
-impl<'a> ObservedNormalizedToDataNormalized<'a> {
-    pub fn new(y_ranges: Option<&'a [Vec2]>) -> Self {
-        Self(y_ranges)
+    fn mul(self, tf: IndexTransform<'a>) -> Self::Output {
+        // TODO: This should take into account the actual slice lengths
+        let x = self.0.x / tf.nslices as f32;
+        // TODO: DRY with the other direction. Also feels stupid to divide and then multiply by nt.
+        let offset = tf
+            .y_ranges
+            .map(|r| r[slice_index_norm(x, tf.nslices)].x)
+            .unwrap_or(0.0);
+        let y = (self.0.y + offset) / tf.nchan as f32;
+        data_normalized::Point::new(x, y)
     }
 }
 
@@ -457,62 +477,104 @@ mod tests {
     }
 
     #[test]
-    fn data_normalized_to_observed_normalized_applies_offset() {
+    fn data_to_observed_applies_offset() {
         let y_ranges = vec![
             Vec2::new(0.0, 0.0),
             Vec2::new(0.1, 0.1),
             Vec2::new(0.2, 0.2),
         ];
-        let tf = DataNormalizedToObservedNormalized::new(Some(&y_ranges));
+        let tf = IndexTransform::new((3, 1), Some(&y_ranges));
         let p = data_normalized::Point::new(0.5, 0.5);
         let result = p * tf;
-        // x=0.5 -> index=1 -> offset=0.1
-        assert!((result.0.x - 0.5).abs() < 1e-4, "x={}", result.0.x);
+        // x=0.5 -> index=1.5=1 -> offset=0.1
+        assert!((result.0.x - 1.5).abs() < 1e-4, "x={}", result.0.x);
         assert!((result.0.y - 0.4).abs() < 1e-4, "y={}", result.0.y);
     }
 
     #[test]
-    fn data_normalized_to_observed_normalized_with_no_ranges_is_identity() {
-        let tf = DataNormalizedToObservedNormalized::new(None);
+    fn data_to_observed_with_no_ranges_only_scales() {
+        let tf = IndexTransform::new((6, 6), None);
         let p = data_normalized::Point::new(0.5, 0.5);
         let result = p * tf;
-        assert!((result.0.x - 0.5).abs() < 1e-4, "x={}", result.0.x);
-        assert!((result.0.y - 0.5).abs() < 1e-4, "y={}", result.0.y);
+        assert!((result.0.x - 3.0).abs() < 1e-4, "x={}", result.0.x);
+        assert!((result.0.y - 3.0).abs() < 1e-4, "y={}", result.0.y);
     }
 
-    #[test]
-    fn data_normalized_to_observed_normalized_with_out_of_bounds_x_is_identity() {
-        let y_ranges = vec![
-            Vec2::new(0.0, 1.0),
-            Vec2::new(0.1, 1.0),
-            Vec2::new(0.2, 1.0),
-        ];
-        let tf = DataNormalizedToObservedNormalized::new(Some(&y_ranges));
-        let p = data_normalized::Point::new(-0.1, 0.5);
-        let result = p * tf;
-        assert!((result.0.x - (-0.1)).abs() < 1e-4, "x={}", result.0.x);
-        assert!((result.0.y - 0.5).abs() < 1e-4, "y={}", result.0.y);
-
-        let p2 = data_normalized::Point::new(1.1, 0.5);
-        let result2 = p2 * tf;
-        assert!((result2.0.x - 1.1).abs() < 1e-4, "x={}", result2.0.x);
-        assert!((result2.0.y - 0.5).abs() < 1e-4, "y={}", result2.0.y);
-    }
+    // TODO: Add tests for observed->data
 
     #[test]
-    fn data_normalized_to_observed_normalized_round_trips() {
+    fn index_transform_round_trips() {
         let y_ranges = vec![
             Vec2::new(0.0, 0.0),
             Vec2::new(0.1, 0.1),
             Vec2::new(0.2, 0.2),
         ];
-        let forward = DataNormalizedToObservedNormalized::new(Some(&y_ranges));
-        let backward = ObservedNormalizedToDataNormalized::new(Some(&y_ranges));
+        let tf = IndexTransform::new((3, 5), Some(&y_ranges));
         let p = data_normalized::Point::new(0.5, 0.5);
-        let observed_pt = p * forward;
-        let roundtrip = observed_pt * backward;
+        let observed_pt = p * tf.clone();
+        let roundtrip = observed_pt * tf;
         assert!((roundtrip.0.x - p.0.x).abs() < 1e-4, "x={}", roundtrip.0.x);
         assert!((roundtrip.0.y - p.0.y).abs() < 1e-4, "y={}", roundtrip.0.y);
+    }
+
+    // point_to_index / index_to_point tests
+    #[test]
+    fn index_transform_roundtrips_from_index() {
+        let tf = IndexTransform::new((10, 20), None);
+        let points = vec![(0, 0), (9, 19), (5, 10), (1, 18)];
+        for (t_idx, f_idx) in points {
+            let p = tf.index_to_point(t_idx, f_idx);
+            let (t_idx2, f_idx2) = tf.point_to_index(p);
+            assert_eq!(t_idx, t_idx2);
+            assert_eq!(f_idx, f_idx2);
+        }
+    }
+
+    #[test]
+    fn index_transform_roundtrips_from_integer_point() {
+        let tf = IndexTransform::new((10, 20), None);
+        let points = vec![
+            observed_index::Point::new(0.0, 0.0),
+            observed_index::Point::new(9.0, 19.0),
+            observed_index::Point::new(5.0, 10.0),
+            observed_index::Point::new(1.0, 16.0),
+        ];
+        for p in points {
+            let (t_idx, f_idx) = tf.point_to_index(p);
+            let p2 = tf.index_to_point(t_idx, f_idx);
+            assert!((p.0.x - p2.0.x).abs() < 1e-6);
+            assert!((p.0.y - p2.0.y).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn point_to_index_rounds_down() {
+        let tf = IndexTransform::new((10, 20), None);
+        assert_eq!(
+            tf.point_to_index(observed_index::Point::new(1.1, 5.1)),
+            (1, 5)
+        );
+        assert_eq!(
+            tf.point_to_index(observed_index::Point::new(8.9, 3.6)),
+            (8, 3)
+        );
+        assert_eq!(
+            tf.point_to_index(observed_index::Point::new(9.5, 19.5)),
+            (9, 19)
+        );
+    }
+
+    #[test]
+    fn point_to_index_clamps_to_bounds() {
+        let tf = IndexTransform::new((10, 20), None);
+        let p = observed_index::Point::new(-1.0, -1.0);
+        let (t_idx, f_idx) = tf.point_to_index(p);
+        assert_eq!(t_idx, 0);
+        assert_eq!(f_idx, 0);
+        let p = observed_index::Point::new(10.0, 20.0);
+        let (t_idx, f_idx) = tf.point_to_index(p);
+        assert_eq!(t_idx, 9);
+        assert_eq!(f_idx, 19);
     }
 
     #[test]

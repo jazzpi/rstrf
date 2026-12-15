@@ -24,12 +24,12 @@ pub fn minmax(arr: &Array1<f64>) -> (f64, f64) {
     }
 }
 
-pub fn to_index(value: f32, max: usize) -> usize {
-    value.round().clamp(0.0, (max - 1) as f32) as usize
-}
-
-pub fn norm_to_index(value: f32, max: usize) -> usize {
-    to_index(value * (max - 1) as f32, max)
+/// From a (non-normalized) coordinate, returns the corresponding index in a slice of length `max`,
+/// clamping to the range `[0, max-1]`.
+///
+/// This assumes channel `n` covers the range `[n, n+1)` -- i.e. `value` gets rounded down.
+pub fn idx_clamp(value: f32, max: usize) -> usize {
+    value.floor().clamp(0.0, (max - 1) as f32) as usize
 }
 
 pub fn clip_line(bounds: &Rectangle, a: Point, b: Point) -> Option<(Point, Point)> {
@@ -217,22 +217,22 @@ mod tests {
     }
 
     #[test]
-    fn to_index_clamps_below_zero() {
-        assert_eq!(to_index(-1.0, 256), 0);
-        assert_eq!(to_index(-100.0, 256), 0);
+    fn idx_clamp_clamps_below_zero() {
+        assert_eq!(idx_clamp(-1.0, 256), 0);
+        assert_eq!(idx_clamp(-100.0, 256), 0);
     }
 
     #[test]
-    fn to_index_clamps_above_max() {
-        assert_eq!(to_index(300.0, 256), 255);
-        assert_eq!(to_index(255.5, 256), 255);
+    fn idx_clamp_clamps_above_max() {
+        assert_eq!(idx_clamp(300.0, 256), 255);
+        assert_eq!(idx_clamp(255.5, 256), 255);
     }
 
     #[test]
-    fn to_index_rounds_in_bounds() {
-        assert_eq!(to_index(2.4, 10), 2);
-        assert_eq!(to_index(2.5, 10), 3);
-        assert_eq!(to_index(0.0, 10), 0);
+    fn idx_clamp_floors_in_bounds() {
+        assert_eq!(idx_clamp(2.4, 10), 2);
+        assert_eq!(idx_clamp(2.5, 10), 2);
+        assert_eq!(idx_clamp(0.0, 10), 0);
     }
 
     fn unit_bounds() -> Rectangle {
