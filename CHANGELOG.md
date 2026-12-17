@@ -1,3 +1,15 @@
+# vNext
+
+## New features
+- **Predictions can now be labelled with the satellite name**. See the new _Prediction labels_
+  option in Preferences.
+- **Dashes for predictions are now configurable**. You can change the dash length and spacing in
+  Preferences.
+
+## Other changes
+- **Allow building without native OpenSSL**. To use Rustls instead of OpenSSL, build with
+  `cargo build --release --no-default-features --features rustls-tls`.
+
 # v0.5.2
 
 ## Other changes
