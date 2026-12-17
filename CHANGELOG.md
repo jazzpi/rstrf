@@ -12,6 +12,7 @@
 ## Other changes
 - **Allow building without native OpenSSL**. To use Rustls instead of OpenSSL, build with
   `cargo build --release --no-default-features --features rustls-tls`.
+- **The flake now uses NixOS 26.11**.
 
 # v0.5.2
 
