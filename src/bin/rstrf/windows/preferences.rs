@@ -5,8 +5,8 @@ use iced::{
     alignment::Vertical,
     font,
     widget::{
-        Space, button, checkbox, column, container, pick_list, row, rule, space, text, text_input,
-        tooltip,
+        Space, button, checkbox, column, container, pick_list, row, rule, scrollable, space, text,
+        text_input, tooltip,
     },
     window,
 };
@@ -301,18 +301,21 @@ impl super::Window<Message> for Window {
     }
 
     fn view<'a>(&'a self, _: &'a crate::app::AppShared) -> Element<'a, WindowOut<Message>> {
-        let result: Element<Message> = column![
+        let content = column![
             self.view_spacetrack(),
             self.view_site(),
             self.view_appearance(),
-            button("Apply")
-                .on_press(Message::Submit)
-                .padding(10)
-                .style(button::primary),
         ]
         .spacing(10)
-        .padding(10)
-        .into();
+        .padding(10);
+        let apply = button("Apply")
+            .on_press(Message::Submit)
+            .padding(10)
+            .style(button::primary);
+        let result: Element<Message> = column![scrollable(content).height(Length::Fill), apply]
+            .spacing(10)
+            .padding(10)
+            .into();
         result.map(WindowOut::Msg)
     }
 

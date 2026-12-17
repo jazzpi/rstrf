@@ -6,6 +6,9 @@
 - **Dashes for predictions are now configurable**. You can change the dash length and spacing in
   Preferences.
 
+## Bug fixes
+- **Preferences window now shows a scrollbar when the window is too small**.
+
 ## Other changes
 - **Allow building without native OpenSSL**. To use Rustls instead of OpenSSL, build with
   `cargo build --release --no-default-features --features rustls-tls`.
