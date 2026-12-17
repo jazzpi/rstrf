@@ -1,4 +1,4 @@
-# vNext
+# v0.5.3
 
 ## New features
 - **Predictions can now be labelled with the satellite name**. See the new _Prediction labels_
