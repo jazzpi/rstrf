@@ -4,7 +4,7 @@ use ndarray::{ArrayView1, s};
 use ndarray_stats::QuantileExt;
 
 use crate::{
-    coord::{DataRelativeToDataNormalized, IndexTransform, data_relative, observed_index},
+    coord::{IndexTransform, SpecRelativeToSpecNormalized, observed_index, spec_relative},
     spectrogram::Spectrogram,
     util::idx_clamp,
 };
@@ -20,7 +20,7 @@ pub enum SignalDetectionMethod {
 }
 
 /// Finds signals in a spectrogram.
-/// TODO: Should this take & return data_normalized? `track_bw` is normalized already!
+/// TODO: Should this take & return spec_normalized? `track_bw` is normalized already!
 pub fn find_signals(
     spectrogram: &Spectrogram,
     y_ranges: Option<&[Vec2]>,
@@ -91,7 +91,7 @@ fn find_signals_ft(data: ArrayView1<f32>, sigma_threshold: f32) -> anyhow::Resul
     }
 }
 
-// TODO: Should this take & return data_normalized?
+// TODO: Should this take & return spec_normalized?
 pub fn centroid(
     spectrogram: &Spectrogram,
     y_ranges: Option<&[Vec2]>,
@@ -132,7 +132,7 @@ pub fn centroid(
 #[cfg(test)]
 mod tests {
     use crate::{
-        coord::{DataNormalizedToDataRelative, IndexTransform},
+        coord::{IndexTransform, SpecNormalizedToSpecRelative},
         util::sec_to_duration,
     };
 

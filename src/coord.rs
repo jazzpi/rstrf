@@ -12,8 +12,8 @@ use crate::spectrogram::{self, Spectrogram, SpectrogramBounds};
     name mod_doc;
     [screen] ["Pixels in the spectrogram drawing area (i.e. sans axis labels). Origin top-left, y grows downward."];
     [plot_area] ["Normalized coordinates in the spectrogram drawing area. Origin bottom-left, y grows upward."];
-    [data_normalized] ["Normalized coordinates in the full spectrogram bounds. Origin `(start_time, center_freq - bw/2)`, y increases with frequency."];
-    [data_relative] ["`(sec, Hz)` coordinates. Origin `(start_time, center_freq)`, y increases with frequency."];
+    [spec_normalized] ["Normalized coordinates in the full spectrogram bounds. Origin `(start_time, center_freq - bw/2)`, y increases with frequency."];
+    [spec_relative] ["`(sec, Hz)` coordinates in the spectrogram. Origin `(start_time, center_freq)`, y increases with frequency."];
     [observed_index] ["Indices in the full spectrogram bounds as recorded."]
 )]
 #[doc = mod_doc]
@@ -64,7 +64,7 @@ pub mod name {
 }
 
 duplicate! {
-    [name; [screen]; [plot_area]; [data_normalized]; [data_relative]; [observed_index]]
+    [name; [screen]; [plot_area]; [spec_normalized]; [spec_relative]; [observed_index]]
 
     // Point
     impl Sub for name::Point {
@@ -121,10 +121,10 @@ duplicate! {
 
 #[duplicate_item(
     name;
-    [ScreenToPlotArea]; [ScreenToDataNormalized]; [ScreenToDataRelative];
-    [PlotAreaToScreen]; [PlotAreaToDataNormalized]; [PlotAreaToDataRelative];
-    [DataNormalizedToScreen]; [DataNormalizedToPlotArea]; [DataNormalizedToDataRelative];
-    [DataRelativeToScreen]; [DataRelativeToPlotArea]; [DataRelativeToDataNormalized]
+    [ScreenToPlotArea]; [ScreenToSpecNormalized]; [ScreenToSpecRelative];
+    [PlotAreaToScreen]; [PlotAreaToSpecNormalized]; [PlotAreaToSpecRelative];
+    [SpecNormalizedToScreen]; [SpecNormalizedToPlotArea]; [SpecNormalizedToSpecRelative];
+    [SpecRelativeToScreen]; [SpecRelativeToPlotArea]; [SpecRelativeToSpecNormalized]
 )]
 #[derive(Debug, Clone, Copy)]
 pub struct name(Mat4);
@@ -132,17 +132,17 @@ pub struct name(Mat4);
 duplicate! {
     [from to transform;
     [screen] [plot_area] [ScreenToPlotArea];
-    [screen] [data_normalized] [ScreenToDataNormalized];
-    [screen] [data_relative] [ScreenToDataRelative];
+    [screen] [spec_normalized] [ScreenToSpecNormalized];
+    [screen] [spec_relative] [ScreenToSpecRelative];
     [plot_area] [screen] [PlotAreaToScreen];
-    [plot_area] [data_normalized] [PlotAreaToDataNormalized];
-    [plot_area] [data_relative] [PlotAreaToDataRelative];
-    [data_normalized] [screen] [DataNormalizedToScreen];
-    [data_normalized] [plot_area] [DataNormalizedToPlotArea];
-    [data_normalized] [data_relative] [DataNormalizedToDataRelative];
-    [data_relative] [screen] [DataRelativeToScreen];
-    [data_relative] [plot_area] [DataRelativeToPlotArea];
-    [data_relative] [data_normalized] [DataRelativeToDataNormalized]]
+    [plot_area] [spec_normalized] [PlotAreaToSpecNormalized];
+    [plot_area] [spec_relative] [PlotAreaToSpecRelative];
+    [spec_normalized] [screen] [SpecNormalizedToScreen];
+    [spec_normalized] [plot_area] [SpecNormalizedToPlotArea];
+    [spec_normalized] [spec_relative] [SpecNormalizedToSpecRelative];
+    [spec_relative] [screen] [SpecRelativeToScreen];
+    [spec_relative] [plot_area] [SpecRelativeToPlotArea];
+    [spec_relative] [spec_normalized] [SpecRelativeToSpecNormalized]]
     // Would be real nice if we could just use iced's impl Mul<Transformation> here... But we can't
     // construct arbitrary Transformations, so we need to use Mat4s instead and re-implement the
     // Muls here.
@@ -186,7 +186,7 @@ duplicate! {
     }
 }
 
-// Converting between `DataNormalized` and `ObservedIndex` is not an affine transform (unlike the
+// Converting between `SpecNormalized` and `ObservedIndex` is not an affine transform (unlike the
 // other transforms), because the shift in frequency can be different at each time slice.
 //
 // So it can't be represented by a Mat4; instead, we use [DopplerCorrection]'s `y_ranges`. To keep
@@ -231,7 +231,7 @@ fn slice_index_norm(x: f32, len: usize) -> usize {
     slice_index(x * len as f32, len)
 }
 
-impl<'a> Mul<IndexTransform<'a>> for data_normalized::Point {
+impl<'a> Mul<IndexTransform<'a>> for spec_normalized::Point {
     type Output = observed_index::Point;
     fn mul(self, tf: IndexTransform<'a>) -> Self::Output {
         let offset = tf
@@ -247,7 +247,7 @@ impl<'a> Mul<IndexTransform<'a>> for data_normalized::Point {
 }
 
 impl<'a> Mul<IndexTransform<'a>> for observed_index::Point {
-    type Output = data_normalized::Point;
+    type Output = spec_normalized::Point;
     fn mul(self, tf: IndexTransform<'a>) -> Self::Output {
         // TODO: This should take into account the actual slice lengths
         let x = self.0.x / tf.nslices as f32;
@@ -257,7 +257,7 @@ impl<'a> Mul<IndexTransform<'a>> for observed_index::Point {
             .map(|r| r[slice_index_norm(x, tf.nslices)].x)
             .unwrap_or(0.0);
         let y = (self.0.y + offset) / tf.nchan as f32;
-        data_normalized::Point::new(x, y)
+        spec_normalized::Point::new(x, y)
     }
 }
 
@@ -272,8 +272,8 @@ impl ScreenToPlotArea {
         ))
     }
 }
-impl PlotAreaToDataNormalized {
-    pub fn new(bounds: &data_normalized::Rectangle) -> Self {
+impl PlotAreaToSpecNormalized {
+    pub fn new(bounds: &spec_normalized::Rectangle) -> Self {
         let scale = Vec3::new(bounds.0.width, bounds.0.height, 1.0);
         let translation = Vec3::new(bounds.0.x, bounds.0.y, 0.0);
         Self(Mat4::from_scale_rotation_translation(
@@ -283,8 +283,8 @@ impl PlotAreaToDataNormalized {
         ))
     }
 }
-impl DataNormalizedToDataRelative {
-    pub fn new(bounds: &data_relative::Rectangle) -> Self {
+impl SpecNormalizedToSpecRelative {
+    pub fn new(bounds: &spec_relative::Rectangle) -> Self {
         let scale = Vec3::new(bounds.0.width, bounds.0.height, 1.0);
         let translation = Vec3::new(bounds.0.x, bounds.0.y, 0.0);
         Self(Mat4::from_scale_rotation_translation(
@@ -295,20 +295,20 @@ impl DataNormalizedToDataRelative {
     }
 }
 
-impl ScreenToDataNormalized {
-    pub fn new(size: &screen::Size, bounds: &data_normalized::Rectangle) -> Self {
-        Self(PlotAreaToDataNormalized::new(bounds).0 * ScreenToPlotArea::new(size).0)
+impl ScreenToSpecNormalized {
+    pub fn new(size: &screen::Size, bounds: &spec_normalized::Rectangle) -> Self {
+        Self(PlotAreaToSpecNormalized::new(bounds).0 * ScreenToPlotArea::new(size).0)
     }
 }
-impl ScreenToDataRelative {
+impl ScreenToSpecRelative {
     pub fn new(
         size: &screen::Size,
-        norm_bounds: &data_normalized::Rectangle,
-        rel_bounds: &data_relative::Rectangle,
+        norm_bounds: &spec_normalized::Rectangle,
+        rel_bounds: &spec_relative::Rectangle,
     ) -> Self {
         Self(
-            DataNormalizedToDataRelative::new(rel_bounds).0
-                * PlotAreaToDataNormalized::new(norm_bounds).0
+            SpecNormalizedToSpecRelative::new(rel_bounds).0
+                * PlotAreaToSpecNormalized::new(norm_bounds).0
                 * ScreenToPlotArea::new(size).0,
         )
     }
@@ -318,62 +318,62 @@ impl PlotAreaToScreen {
         Self(ScreenToPlotArea::new(size).0.inverse())
     }
 }
-impl PlotAreaToDataRelative {
+impl PlotAreaToSpecRelative {
     pub fn new(
-        norm_bounds: &data_normalized::Rectangle,
-        rel_bounds: &data_relative::Rectangle,
+        norm_bounds: &spec_normalized::Rectangle,
+        rel_bounds: &spec_relative::Rectangle,
     ) -> Self {
         Self(
-            DataNormalizedToDataRelative::new(rel_bounds).0
-                * PlotAreaToDataNormalized::new(norm_bounds).0,
+            SpecNormalizedToSpecRelative::new(rel_bounds).0
+                * PlotAreaToSpecNormalized::new(norm_bounds).0,
         )
     }
 }
-impl DataNormalizedToScreen {
-    pub fn new(size: &screen::Size, bounds: &data_normalized::Rectangle) -> Self {
-        Self(ScreenToDataNormalized::new(size, bounds).0.inverse())
+impl SpecNormalizedToScreen {
+    pub fn new(size: &screen::Size, bounds: &spec_normalized::Rectangle) -> Self {
+        Self(ScreenToSpecNormalized::new(size, bounds).0.inverse())
     }
 }
-impl DataNormalizedToPlotArea {
-    pub fn new(bounds: &data_normalized::Rectangle) -> Self {
-        Self(PlotAreaToDataNormalized::new(bounds).0.inverse())
+impl SpecNormalizedToPlotArea {
+    pub fn new(bounds: &spec_normalized::Rectangle) -> Self {
+        Self(PlotAreaToSpecNormalized::new(bounds).0.inverse())
     }
 }
-impl DataRelativeToScreen {
+impl SpecRelativeToScreen {
     pub fn new(
         size: &screen::Size,
-        norm_bounds: &data_normalized::Rectangle,
-        rel_bounds: &data_relative::Rectangle,
+        norm_bounds: &spec_normalized::Rectangle,
+        rel_bounds: &spec_relative::Rectangle,
     ) -> Self {
         Self(
-            ScreenToDataRelative::new(size, norm_bounds, rel_bounds)
+            ScreenToSpecRelative::new(size, norm_bounds, rel_bounds)
                 .0
                 .inverse(),
         )
     }
 }
-impl DataRelativeToPlotArea {
+impl SpecRelativeToPlotArea {
     pub fn new(
-        norm_bounds: &data_normalized::Rectangle,
-        rel_bounds: &data_relative::Rectangle,
+        norm_bounds: &spec_normalized::Rectangle,
+        rel_bounds: &spec_relative::Rectangle,
     ) -> Self {
         Self(
-            PlotAreaToDataRelative::new(norm_bounds, rel_bounds)
+            PlotAreaToSpecRelative::new(norm_bounds, rel_bounds)
                 .0
                 .inverse(),
         )
     }
 }
-impl DataRelativeToDataNormalized {
-    pub fn new(bounds: &data_relative::Rectangle) -> Self {
-        Self(DataNormalizedToDataRelative::new(bounds).0.inverse())
+impl SpecRelativeToSpecNormalized {
+    pub fn new(bounds: &spec_relative::Rectangle) -> Self {
+        Self(SpecNormalizedToSpecRelative::new(bounds).0.inverse())
     }
 
     pub fn from_absolute(bounds: &SpectrogramBounds) -> Self {
         let bw = bounds.freq_range.end - bounds.freq_range.start;
-        let relative = data_relative::Rectangle::new(
-            data_relative::Point::new(0.0, -bw / 2.0),
-            data_relative::Size::new(
+        let relative = spec_relative::Rectangle::new(
+            spec_relative::Point::new(0.0, -bw / 2.0),
+            spec_relative::Size::new(
                 (bounds.time_range.end - bounds.time_range.start).as_seconds_f32(),
                 bw,
             ),
@@ -390,17 +390,17 @@ mod tests {
         screen::Size::new(w, h)
     }
 
-    fn norm_bounds(x: f32, y: f32, w: f32, h: f32) -> data_normalized::Rectangle {
-        data_normalized::Rectangle::new(
-            data_normalized::Point::new(x, y),
-            data_normalized::Size::new(w, h),
+    fn norm_bounds(x: f32, y: f32, w: f32, h: f32) -> spec_normalized::Rectangle {
+        spec_normalized::Rectangle::new(
+            spec_normalized::Point::new(x, y),
+            spec_normalized::Size::new(w, h),
         )
     }
 
-    fn rel_bounds(x: f32, y: f32, w: f32, h: f32) -> data_relative::Rectangle {
-        data_relative::Rectangle::new(
-            data_relative::Point::new(x, y),
-            data_relative::Size::new(w, h),
+    fn rel_bounds(x: f32, y: f32, w: f32, h: f32) -> spec_relative::Rectangle {
+        spec_relative::Rectangle::new(
+            spec_relative::Point::new(x, y),
+            spec_relative::Size::new(w, h),
         )
     }
 
@@ -434,27 +434,27 @@ mod tests {
     }
 
     #[test]
-    fn data_normalized_to_relative_applies_scale_and_translation() {
+    fn spec_normalized_to_relative_applies_scale_and_translation() {
         let bounds = rel_bounds(100.0, 200.0, 50.0, 80.0);
-        let tf = DataNormalizedToDataRelative::new(&bounds);
-        let p = data_normalized::Point::new(0.0, 0.0);
+        let tf = SpecNormalizedToSpecRelative::new(&bounds);
+        let p = spec_normalized::Point::new(0.0, 0.0);
         let result = p * tf;
         assert!((result.0.x - 100.0).abs() < 1e-4, "x={}", result.0.x);
         assert!((result.0.y - 200.0).abs() < 1e-4, "y={}", result.0.y);
 
-        let p2 = data_normalized::Point::new(1.0, 1.0);
+        let p2 = spec_normalized::Point::new(1.0, 1.0);
         let result2 = p2 * tf;
         assert!((result2.0.x - 150.0).abs() < 1e-4, "x={}", result2.0.x);
         assert!((result2.0.y - 280.0).abs() < 1e-4, "y={}", result2.0.y);
     }
 
     #[test]
-    fn screen_to_data_relative_round_trips() {
+    fn screen_to_spec_relative_round_trips() {
         let size = screen_size(800.0, 600.0);
         let nb = norm_bounds(0.0, 0.0, 1.0, 1.0);
         let ab = rel_bounds(400e6, -50e3, 100e3, 100e3);
-        let forward = ScreenToDataRelative::new(&size, &nb, &ab);
-        let backward = DataRelativeToScreen::new(&size, &nb, &ab);
+        let forward = ScreenToSpecRelative::new(&size, &nb, &ab);
+        let backward = SpecRelativeToScreen::new(&size, &nb, &ab);
         let p = screen::Point::new(400.0, 300.0);
         let data_pt = p * forward;
         let roundtrip = data_pt * backward;
@@ -463,10 +463,10 @@ mod tests {
     }
 
     #[test]
-    fn screen_to_data_normalized_applies_scale_and_translation() {
+    fn screen_to_spec_normalized_applies_scale_and_translation() {
         let size = screen_size(800.0, 600.0);
         let nb = norm_bounds(0.1, 0.2, 0.4, 0.6);
-        let tf = ScreenToDataNormalized::new(&size, &nb);
+        let tf = ScreenToSpecNormalized::new(&size, &nb);
         // 1/4 from the left, 1/4 from the top
         let p = screen::Point::new(200.0, 150.0);
         let result = p * tf;
@@ -484,7 +484,7 @@ mod tests {
             Vec2::new(0.2, 0.2),
         ];
         let tf = IndexTransform::new((3, 1), Some(&y_ranges));
-        let p = data_normalized::Point::new(0.5, 0.5);
+        let p = spec_normalized::Point::new(0.5, 0.5);
         let result = p * tf;
         // x=0.5 -> index=1.5=1 -> offset=0.1
         assert!((result.0.x - 1.5).abs() < 1e-4, "x={}", result.0.x);
@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn data_to_observed_with_no_ranges_only_scales() {
         let tf = IndexTransform::new((6, 6), None);
-        let p = data_normalized::Point::new(0.5, 0.5);
+        let p = spec_normalized::Point::new(0.5, 0.5);
         let result = p * tf;
         assert!((result.0.x - 3.0).abs() < 1e-4, "x={}", result.0.x);
         assert!((result.0.y - 3.0).abs() < 1e-4, "y={}", result.0.y);
@@ -510,7 +510,7 @@ mod tests {
             Vec2::new(0.2, 0.2),
         ];
         let tf = IndexTransform::new((3, 5), Some(&y_ranges));
-        let p = data_normalized::Point::new(0.5, 0.5);
+        let p = spec_normalized::Point::new(0.5, 0.5);
         let observed_pt = p * tf.clone();
         let roundtrip = observed_pt * tf;
         assert!((roundtrip.0.x - p.0.x).abs() < 1e-4, "x={}", roundtrip.0.x);

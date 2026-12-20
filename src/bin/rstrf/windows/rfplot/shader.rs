@@ -72,7 +72,7 @@ use iced::{
     widget::shader,
 };
 use itertools::{Itertools, izip};
-use rstrf::{colormap::Colormap, coord::data_normalized, spectrogram::Spectrogram};
+use rstrf::{colormap::Colormap, coord::spec_normalized, spectrogram::Spectrogram};
 use uuid::Uuid;
 
 use super::{Message, RFPlot};
@@ -1058,7 +1058,7 @@ impl Pipeline {
 #[derive(Debug)]
 pub struct Primitive {
     id: uuid::Uuid,
-    bounds: data_normalized::Rectangle,
+    bounds: spec_normalized::Rectangle,
     power_range: (f32, f32),
     colormap: Colormap,
     average_plotting: bool,

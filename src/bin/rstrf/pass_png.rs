@@ -3,7 +3,7 @@ use std::{collections::VecDeque, path::PathBuf};
 use iced::{Subscription, Task, window};
 use ndarray::Array1;
 use rstrf::{
-    coord::{DataRelativeToDataNormalized, data_normalized, data_relative},
+    coord::{SpecRelativeToSpecNormalized, spec_normalized, spec_relative},
     orbit::{PassPrediction, predict_satellites},
     spectrogram::SpectrogramBounds,
     util::minmax,
@@ -17,7 +17,7 @@ use crate::{
 
 #[derive(Clone)]
 struct PassJob {
-    view: data_normalized::Rectangle,
+    view: spec_normalized::Rectangle,
     path: PathBuf,
 }
 
@@ -149,7 +149,7 @@ impl PassPngMode {
                 transmitters,
                 passes,
             } => {
-                let to_norm = DataRelativeToDataNormalized::from_absolute(&spec_bounds);
+                let to_norm = SpecRelativeToSpecNormalized::from_absolute(&spec_bounds);
                 let center_freq = spec_bounds.freq_range.start
                     + (spec_bounds.freq_range.end - spec_bounds.freq_range.start) / 2.0;
                 let mut output = self.args.output.clone();
@@ -204,15 +204,15 @@ impl PassPngMode {
                                 let f_min = (f_lo as f32 - center_freq) - freq_margin as f32;
                                 let f_max = (f_hi as f32 - center_freq) + freq_margin as f32;
 
-                                let rect_dr = data_relative::Rectangle::new(
-                                    data_relative::Point::new(t_start, f_min),
-                                    data_relative::Size::new(
+                                let rect_sr = spec_relative::Rectangle::new(
+                                    spec_relative::Point::new(t_start, f_min),
+                                    spec_relative::Size::new(
                                         (t_end - t_start).max(1.0),
                                         (f_max - f_min).max(1.0),
                                     ),
                                 );
                                 Some(PassJob {
-                                    view: rect_dr * to_norm,
+                                    view: rect_sr * to_norm,
                                     path: parent.join(format!(
                                         "{stem}_{pass_idx:03}_tx_{tx_freq:.0}Hz.png"
                                     )),

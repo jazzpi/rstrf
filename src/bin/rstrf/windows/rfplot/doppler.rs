@@ -66,7 +66,7 @@ pub(crate) struct DopplerKey {
 
 #[derive(Debug, Clone)]
 pub struct DopplerCorrection {
-    /// Data-normalized bottom/top edge of each slice after correction
+    /// Spec-normalized bottom/top edge of each slice after correction
     pub y_ranges: Arc<[Vec2]>,
     /// Shift (Hz) to subtract from observed frequencies, sampled at the prediction times
     pub pred_shift_hz: Array1<f64>,
@@ -109,7 +109,7 @@ impl DopplerCorrection {
         }
     }
 
-    /// Lowest and highest data-normalized y covered by any slice
+    /// Lowest and highest spec-normalized y covered by any slice
     pub fn extent_y(&self) -> (f32, f32) {
         self.y_ranges
             .iter()

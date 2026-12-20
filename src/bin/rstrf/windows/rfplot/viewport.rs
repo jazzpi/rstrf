@@ -1,7 +1,7 @@
 use glam::Vec2;
 use rstrf::coord::{
-    DataRelativeToDataNormalized, PlotAreaToDataNormalized, data_normalized, data_relative,
-    plot_area,
+    PlotAreaToSpecNormalized, SpecRelativeToSpecNormalized, plot_area, spec_normalized,
+    spec_relative,
 };
 
 const ZOOM_MIN: f32 = 0.0;
@@ -12,7 +12,7 @@ const MIN_TIME_SPAN_S: f32 = 60.0;
 
 const ZOOM_WHEEL_SCALE: f32 = 0.2;
 
-/// The visible region of the spectrogram, in data-normalized (unit-square) coordinates.
+/// The visible region of the spectrogram, in spectrogram-normalized (unit-square) coordinates.
 ///
 /// Every mutator clamps zoom to `[0, zoom_max]` and snaps the resulting view back inside the
 /// extent (`[0, 1]` on x, `extent_y` on y) before returning, so `bounds()` never needs to be
@@ -22,8 +22,8 @@ pub struct Viewport {
     /// Per-axis zoom ceiling
     zoom_max: Vec2,
     log_scale: Vec2,
-    center: data_normalized::Point,
-    /// Total time (s) and bandwidth (Hz) spanned by data-normalized `[0, 1]`
+    center: spec_normalized::Point,
+    /// Total time (s) and bandwidth (Hz) spanned by spec-normalized `[0, 1]`
     data_span: Vec2,
     /// Lower and upper edge of the pannable range on the y axis. Wider than `[0, 1]` when the
     /// slices are shifted (e.g. by Doppler correction).
@@ -41,65 +41,65 @@ impl Viewport {
         self.snap_to_bounds();
     }
 
-    pub fn set_center(&mut self, center: data_normalized::Point) {
+    pub fn set_center(&mut self, center: spec_normalized::Point) {
         self.center = center;
         self.snap_to_bounds();
     }
 
     pub fn pan_by(&mut self, delta: plot_area::Vector) {
-        self.center -= delta * self.data_normalized();
+        self.center -= delta * self.spec_normalized();
         self.snap_to_bounds();
     }
 
     pub fn zoom_at(&mut self, plot_pos: plot_area::Point, delta: f32) {
         let delta = delta * ZOOM_WHEEL_SCALE;
-        let old_data = plot_pos * self.data_normalized();
+        let old_spec = plot_pos * self.spec_normalized();
         let prev_zoom = self.log_scale;
         self.set_scale(prev_zoom + Vec2::splat(delta));
-        let new_data = plot_pos * self.data_normalized();
-        self.center += old_data - new_data;
+        let new_spec = plot_pos * self.spec_normalized();
+        self.center += old_spec - new_spec;
         self.snap_to_bounds();
     }
 
     pub fn zoom_x_at(&mut self, plot_pos: plot_area::Point, delta: f32) {
         let delta = delta * ZOOM_WHEEL_SCALE;
-        let old_x = (plot_pos * self.data_normalized()).0.x;
+        let old_x = (plot_pos * self.spec_normalized()).0.x;
         self.set_scale(self.log_scale.with_x(self.log_scale.x + delta));
-        let new_x = (plot_pos * self.data_normalized()).0.x;
+        let new_x = (plot_pos * self.spec_normalized()).0.x;
         self.center.0.x += old_x - new_x;
         self.snap_to_bounds();
     }
 
     pub fn zoom_y_at(&mut self, plot_pos: plot_area::Point, delta: f32) {
         let delta = delta * ZOOM_WHEEL_SCALE;
-        let old_y = (plot_pos * self.data_normalized()).0.y;
+        let old_y = (plot_pos * self.spec_normalized()).0.y;
         self.set_scale(self.log_scale.with_y(self.log_scale.y + delta));
-        let new_y = (plot_pos * self.data_normalized()).0.y;
+        let new_y = (plot_pos * self.spec_normalized()).0.y;
         self.center.0.y += old_y - new_y;
         self.snap_to_bounds();
     }
 
     pub fn reset(&mut self) {
         self.log_scale = Vec2::new(ZOOM_MIN, ZOOM_MIN);
-        self.center = data_normalized::Point::new(0.5, self.extent_y.element_sum() / 2.0);
+        self.center = spec_normalized::Point::new(0.5, self.extent_y.element_sum() / 2.0);
     }
 
     /// Set the view to show `rect`, clamping zoom to the allowed range.
-    pub fn set_view_from_rect_dr(
+    pub fn set_view_from_rect_sr(
         &mut self,
-        rect: &data_relative::Rectangle,
-        spec_bounds: &data_relative::Rectangle,
+        rect: &spec_relative::Rectangle,
+        spec_bounds: &spec_relative::Rectangle,
     ) {
-        let to_norm = DataRelativeToDataNormalized::new(spec_bounds);
+        let to_norm = SpecRelativeToSpecNormalized::new(spec_bounds);
         let norm_rect = *rect * to_norm;
         self.set_view_from_rect_dn(&norm_rect);
     }
 
-    pub fn set_view_from_rect_dn(&mut self, rect: &data_normalized::Rectangle) {
+    pub fn set_view_from_rect_dn(&mut self, rect: &spec_normalized::Rectangle) {
         let width = rect.0.width.max(1e-6);
         let height = rect.0.height.max(1e-6);
         self.set_scale(Vec2::new(1.0_f32 / width, 1.0_f32 / height).log2());
-        self.center = data_normalized::Point::new(rect.0.x + width / 2.0, rect.0.y + height / 2.0);
+        self.center = spec_normalized::Point::new(rect.0.x + width / 2.0, rect.0.y + height / 2.0);
         self.snap_to_bounds();
     }
 
@@ -108,7 +108,7 @@ impl Viewport {
         self.update_zoom_max();
     }
 
-    /// Set the pannable y range in data-normalized coordinates. Must contain `[0, 1]`.
+    /// Set the pannable y range in spec-normalized coordinates. Must contain `[0, 1]`.
     pub fn set_extent_y(&mut self, lo: f32, hi: f32) {
         let was_zoomed_out = self.log_scale.y <= ZOOM_MIN;
         self.extent_y = Vec2::new(lo.min(0.0), hi.max(1.0));
@@ -138,17 +138,17 @@ impl Viewport {
         self.log_scale = log_scale.clamp(Vec2::splat(ZOOM_MIN), self.zoom_max);
     }
 
-    pub fn size(&self) -> data_normalized::Size {
-        data_normalized::Size::new(
+    pub fn size(&self) -> spec_normalized::Size {
+        spec_normalized::Size::new(
             1.0 / 2.0_f32.powf(self.log_scale.x),
             self.extent_height() / 2.0_f32.powf(self.log_scale.y),
         )
     }
 
-    pub fn bounds(&self) -> data_normalized::Rectangle {
+    pub fn bounds(&self) -> spec_normalized::Rectangle {
         let size = self.size();
-        data_normalized::Rectangle::new(
-            data_normalized::Point::new(
+        spec_normalized::Rectangle::new(
+            spec_normalized::Point::new(
                 self.center.0.x - size.0.width / 2.0,
                 self.center.0.y - size.0.height / 2.0,
             ),
@@ -156,8 +156,8 @@ impl Viewport {
         )
     }
 
-    pub fn data_normalized(&self) -> PlotAreaToDataNormalized {
-        PlotAreaToDataNormalized::new(&self.bounds())
+    pub fn spec_normalized(&self) -> PlotAreaToSpecNormalized {
+        PlotAreaToSpecNormalized::new(&self.bounds())
     }
 
     pub fn log_scale(&self) -> Vec2 {
@@ -168,7 +168,7 @@ impl Viewport {
         self.zoom_max
     }
 
-    pub fn center(&self) -> data_normalized::Point {
+    pub fn center(&self) -> spec_normalized::Point {
         self.center
     }
 
@@ -199,7 +199,7 @@ impl Default for Viewport {
     fn default() -> Self {
         Self {
             log_scale: Vec2::new(ZOOM_MIN, ZOOM_MIN),
-            center: data_normalized::Point::new(0.5, 0.5),
+            center: spec_normalized::Point::new(0.5, 0.5),
             zoom_max: Vec2::splat(ZOOM_MAX),
             data_span: Vec2::new(
                 MIN_TIME_SPAN_S * 2.0_f32.powf(ZOOM_MAX),
@@ -263,7 +263,7 @@ mod tests {
         );
     }
 
-    fn assert_bounds_in_unit_square(b: data_normalized::Rectangle) {
+    fn assert_bounds_in_unit_square(b: spec_normalized::Rectangle) {
         assert!(b.0.x >= -1e-5, "x={}", b.0.x);
         assert!(
             b.0.x + b.0.width <= 1.0 + 1e-5,
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn set_center_snaps_back_in_bounds() {
         let mut v = Viewport::default();
-        v.set_center(data_normalized::Point::new(-10.0, -10.0));
+        v.set_center(spec_normalized::Point::new(-10.0, -10.0));
         assert_bounds_in_unit_square(v.bounds());
     }
 
@@ -290,7 +290,7 @@ mod tests {
         let mut v = Viewport::default();
         v.set_zoom_x(2.0);
         v.set_zoom_y(2.0);
-        v.set_center(data_normalized::Point::new(0.2, 0.3));
+        v.set_center(spec_normalized::Point::new(0.2, 0.3));
         assert!((v.center.0.x - 0.2).abs() < 1e-6);
         assert!((v.center.0.y - 0.3).abs() < 1e-6);
     }
@@ -299,11 +299,11 @@ mod tests {
     fn set_center_leaves_zoom_unchanged() {
         let mut v = Viewport::default();
         v.set_zoom_y(1.0);
-        v.set_center(data_normalized::Point::new(0.5, 0.9));
+        v.set_center(spec_normalized::Point::new(0.5, 0.9));
         assert!(v.log_scale.y == 1.0);
         // Zoomed to 2^1=2x scale, so view height is 0.5, and the center should be at 0.75
         assert!(v.center.0 == (0.5, 0.75).into());
-        v.set_center(data_normalized::Point::new(0.5, 1.9));
+        v.set_center(spec_normalized::Point::new(0.5, 1.9));
         assert!(v.center.0.x == 0.5);
         assert!((v.center.0.y - 0.75).abs() < 1e-6);
     }

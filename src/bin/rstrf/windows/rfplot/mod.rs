@@ -15,8 +15,8 @@ use rstrf::{
     async_cache::AsyncCache,
     colormap::Colormap,
     coord::{
-        DataNormalizedToDataRelative, DataRelativeToDataNormalized, IndexTransform,
-        data_normalized, data_relative, plot_area,
+        IndexTransform, SpecNormalizedToSpecRelative, SpecRelativeToSpecNormalized, plot_area,
+        spec_normalized, spec_relative,
     },
     menu::MenuItem,
     orbit::{self, Site},
@@ -119,7 +119,7 @@ pub enum Message {
         total: usize,
     },
     GpuUploadDone,
-    SetView(data_normalized::Rectangle),
+    SetView(spec_normalized::Rectangle),
     CaptureScreenshot(ScreenshotTarget),
     CapturedScreenshot(Result<(DebugRgbaImage, ScreenshotTarget), String>),
     SaveScreenshot(DebugRgbaImage, PathBuf),
@@ -136,7 +136,7 @@ pub enum ViewMsg {
     ZoomDeltaX(plot_area::Point, f32),
     ZoomDeltaY(plot_area::Point, f32),
     ResetView,
-    ZoomToRect(data_normalized::Rectangle),
+    ZoomToRect(spec_normalized::Rectangle),
     UpdateMinPower(f32),
     UpdateMaxPower(f32),
 }
@@ -159,14 +159,14 @@ pub enum DisplayMsg {
 pub enum MarksMsg {
     MarkTrackpoints,
     MarkSignals,
-    AddTrackPoint(data_relative::Point),
-    AddSignal(data_relative::Point),
-    DeleteMark(MarkAction, data_relative::Point),
-    DeleteInRect(data_relative::Rectangle),
-    MarkCentroid(data_relative::Rectangle),
+    AddTrackPoint(spec_relative::Point),
+    AddSignal(spec_relative::Point),
+    DeleteMark(MarkAction, spec_relative::Point),
+    DeleteInRect(spec_relative::Rectangle),
+    MarkCentroid(spec_relative::Rectangle),
     ClearAll,
     FindSignals,
-    FoundSignals(Vec<data_relative::Point>),
+    FoundSignals(Vec<spec_relative::Point>),
     SaveSignals,
     WriteSignals(String, Option<PathBuf>),
     UpdateSignalSigma(f32),
@@ -464,11 +464,11 @@ impl State {
                     Task::future(async move {
                         tokio::task::spawn_blocking(move || {
                             let doppler = doppler.as_deref();
-                            let dn = DataRelativeToDataNormalized::new(&spectrogram.bounds());
+                            let sn = SpecRelativeToSpecNormalized::new(&spectrogram.bounds());
                             let tf = IndexTransform::new(spectrogram.shape(), doppler.as_deref());
                             let track_points: Vec<_> = track_points
                                 .into_iter()
-                                .map(|p| p * dn * tf.clone())
+                                .map(|p| p * sn * tf.clone())
                                 .collect();
                             let signals = signal::find_signals(
                                 &spectrogram,
@@ -487,10 +487,10 @@ impl State {
                                     signals
                                 }
                             };
-                            let dr = DataNormalizedToDataRelative::new(&spectrogram.bounds());
+                            let sr = SpecNormalizedToSpecRelative::new(&spectrogram.bounds());
                             let tf = IndexTransform::new(spectrogram.shape(), doppler);
                             let signals =
-                                signals.into_iter().map(|p| p * tf.clone() * dr).collect();
+                                signals.into_iter().map(|p| p * tf.clone() * sr).collect();
                             MarksMsg::FoundSignals(signals).into()
                         })
                         .await
@@ -575,9 +575,9 @@ impl State {
                     && let Some(spec) = self.spectrogram()
                 {
                     let freq = freq as f32 - spec.freq;
-                    let freq_center = data_relative::Point::new(0.0, freq);
+                    let freq_center = spec_relative::Point::new(0.0, freq);
                     let mut freq_center =
-                        freq_center * DataRelativeToDataNormalized::new(&spec.bounds());
+                        freq_center * SpecRelativeToSpecNormalized::new(&spec.bounds());
                     freq_center.0.x = self.viewport.center().0.x;
                     self.viewport.set_center(freq_center)
                 }
@@ -731,13 +731,13 @@ fn apply_initial_view(state: &mut State, iv: &InitialView) {
     let f_max = iv.fmax.map(|f| f - center_freq).unwrap_or(bw / 2.0) as f32;
 
     if t_max > t_min && f_max > f_min {
-        let view_rect = data_relative::Rectangle::new(
-            data_relative::Point::new(t_min, f_min),
-            data_relative::Size::new(t_max - t_min, f_max - f_min),
+        let view_rect = spec_relative::Rectangle::new(
+            spec_relative::Point::new(t_min, f_min),
+            spec_relative::Size::new(t_max - t_min, f_max - f_min),
         );
         state
             .viewport
-            .set_view_from_rect_dr(&view_rect, &spec_bounds);
+            .set_view_from_rect_sr(&view_rect, &spec_bounds);
     }
     state.power.set_range(iv.zmin, iv.zmax);
 }
@@ -1141,12 +1141,12 @@ mod tests {
         rfplot
             .state
             .marks
-            .insert_track_point(data_relative::Point::new(1.0, 2.0));
+            .insert_track_point(spec_relative::Point::new(1.0, 2.0));
         rfplot
             .state
             .marks
             .signals_mut()
-            .push(data_relative::Point::new(3.0, 4.0));
+            .push(spec_relative::Point::new(3.0, 4.0));
         rfplot.state.update_view(ViewMsg::UpdateZoomX(5.0));
 
         let app = AppShared::default();
