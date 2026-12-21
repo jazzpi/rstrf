@@ -29,7 +29,7 @@ pub fn find_signals(
     method: SignalDetectionMethod,
 ) -> anyhow::Result<Vec<observed_index::Point>> {
     let shape = spectrogram.shape();
-    let tf = IndexTransform::new(shape, y_ranges);
+    let tf = IndexTransform::new(shape, spectrogram.bw, &spectrogram.timestamps, y_ranges);
     let data = spectrogram.data();
     let (nslices, nchan) = shape;
 
@@ -97,7 +97,12 @@ pub fn centroid(
     y_ranges: Option<&[Vec2]>,
     rect: observed_index::Rectangle,
 ) -> Option<observed_index::Point> {
-    let tf = IndexTransform::new(spectrogram.shape(), y_ranges);
+    let tf = IndexTransform::new(
+        spectrogram.shape(),
+        spectrogram.bw,
+        &spectrogram.timestamps,
+        y_ranges,
+    );
     let data = spectrogram.data();
 
     let min_corner = observed_index::Point::new(rect.0.x, rect.0.y);
@@ -212,7 +217,7 @@ mod tests {
         data[[3, 3]] = 0.0;
         data[[4, 4]] = 0.0;
         let spec = spec_from_db(data, 6.0);
-        let tf = IndexTransform::new(spec.shape(), None);
+        let tf = IndexTransform::new(spec.shape(), spec.bw, &spec.timestamps, None);
 
         // t in [0.9, 3.1] -> t_idx in [0, 3] due to rounding. Slope is (6.0 - 0.1) / (3.1 - 0.9) = 2.68:
         // 0 -> 0.1 - 0.9 * 2.68 = -2.3 -> slice [0, 0] (clamped) -> no sigma, no signal

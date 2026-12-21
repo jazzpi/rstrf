@@ -15,8 +15,8 @@ use rstrf::{
     async_cache::AsyncCache,
     colormap::Colormap,
     coord::{
-        IndexTransform, SpecNormalizedToSpecRelative, SpecRelativeToSpecNormalized, plot_area,
-        spec_normalized, spec_relative,
+        IndexTransform, SpecDataTransform, SpecNormalizedToSpecRelative,
+        SpecRelativeToSpecNormalized, plot_area, spec_normalized, spec_relative,
     },
     menu::MenuItem,
     orbit::{self, Site},
@@ -460,19 +460,34 @@ impl State {
                     let track_points = self.marks.track_points().to_vec();
                     let sigma = self.detection.signal_sigma;
                     let track_bw = self.detection.track_bw;
-                    let doppler = self.doppler_correction().map(|dc| dc.y_ranges.clone());
+                    let doppler = self.doppler_correction().cloned();
                     Task::future(async move {
                         tokio::task::spawn_blocking(move || {
-                            let doppler = doppler.as_deref();
-                            let sn = SpecRelativeToSpecNormalized::new(&spectrogram.bounds());
-                            let tf = IndexTransform::new(spectrogram.shape(), doppler.as_deref());
+                            let (shift, y_ranges) = match &doppler {
+                                Some(dc) => (
+                                    Some(dc.pred_shift_hz.as_slice().unwrap()),
+                                    Some(dc.y_ranges.clone()),
+                                ),
+                                None => (None, None),
+                            };
+                            let y_ranges = y_ranges.as_deref();
+                            // let shift = doppler.map(|dc| dc.pred_shift_hz.as_slice().unwrap());
+                            let data = SpecDataTransform::new(shift);
+                            // let doppler = doppler.map(|dc| dc.y_ranges.clone());
+                            // let doppler = doppler.as_deref();
+                            let idx = IndexTransform::new(
+                                spectrogram.shape(),
+                                spectrogram.bw,
+                                &spectrogram.timestamps,
+                                y_ranges,
+                            );
                             let track_points: Vec<_> = track_points
                                 .into_iter()
-                                .map(|p| p * sn * tf.clone())
+                                .map(|p| idx.to_observed(&data.to_data(&p)))
                                 .collect();
                             let signals = signal::find_signals(
                                 &spectrogram,
-                                doppler,
+                                y_ranges,
                                 &track_points,
                                 track_bw,
                                 signal::SignalDetectionMethod::FitTrace { sigma },
@@ -487,10 +502,10 @@ impl State {
                                     signals
                                 }
                             };
-                            let sr = SpecNormalizedToSpecRelative::new(&spectrogram.bounds());
-                            let tf = IndexTransform::new(spectrogram.shape(), doppler);
-                            let signals =
-                                signals.into_iter().map(|p| p * tf.clone() * sr).collect();
+                            let signals = signals
+                                .into_iter()
+                                .map(|p| data.to_spec(&idx.to_data(&p)))
+                                .collect();
                             MarksMsg::FoundSignals(signals).into()
                         })
                         .await
