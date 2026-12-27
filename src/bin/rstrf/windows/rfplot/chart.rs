@@ -16,6 +16,7 @@ use plotters::coord::{
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
 use plotters_iced2::Chart;
+use rstrf::coord::SpecDataTransform;
 use rstrf::{
     chart::{ReferenceMode, ReferencedTicks, datetime_referenced_ticks},
     coord::{
@@ -258,68 +259,58 @@ impl State {
             }
         }
 
-        // Marks are at observed frequencies, which a Doppler-corrected plot doesn't show
-        if doppler.is_none() {
-            chart
-                .draw_series(self.marks.track_points().iter().filter_map(|pos| {
-                    if bounds.contains(*pos) {
-                        Some(Circle::new(pos.into(), 5, YELLOW.filled()))
-                    } else {
-                        None
-                    }
-                }))
-                .map_err(|e| format!("Could not draw track points: {:?}", e))?;
-            chart
-                .draw_series(LineSeries::new(
-                    clamp_line_to_plot(
-                        &bounds,
-                        self.marks.track_points().iter().map(|pos| {
-                            spec_relative::Point::new(
-                                pos.0.x,
-                                pos.0.y + self.detection.track_bw / 2.0,
-                            )
-                        }),
-                    )
+        let tf = SpecDataTransform::new(doppler.map(|dc| dc.pred_shift_hz.as_slice().unwrap()));
+        let track_points: Vec<_> = self
+            .marks
+            .track_points()
+            .iter()
+            .map(|p| tf.to_spec(p))
+            .collect();
+        chart
+            .draw_series(track_points.iter().filter_map(|pos| {
+                if bounds.contains(*pos) {
+                    Some(Circle::new(pos.into(), 5, YELLOW.filled()))
+                } else {
+                    None
+                }
+            }))
+            .map_err(|e| format!("Could not draw track points: {:?}", e))?;
+        let half_bw = spec_relative::Vector::new(0.0, self.detection.track_bw / 2.0);
+        chart
+            .draw_series(LineSeries::new(
+                clamp_line_to_plot(&bounds, track_points.iter().map(|&pos| pos + half_bw))
                     .map(|v| v.into()),
-                    &YELLOW,
-                ))
-                .map_err(|e| {
-                    format!(
-                        "Could not draw lines connecting track points (above): {:?}",
-                        e
-                    )
-                })?;
-            chart
-                .draw_series(LineSeries::new(
-                    clamp_line_to_plot(
-                        &bounds,
-                        self.marks.track_points().iter().map(|pos| {
-                            spec_relative::Point::new(
-                                pos.0.x,
-                                pos.0.y - self.detection.track_bw / 2.0,
-                            )
-                        }),
-                    )
+                &YELLOW,
+            ))
+            .map_err(|e| {
+                format!(
+                    "Could not draw lines connecting track points (above): {:?}",
+                    e
+                )
+            })?;
+        chart
+            .draw_series(LineSeries::new(
+                clamp_line_to_plot(&bounds, track_points.iter().map(|&pos| pos - half_bw))
                     .map(|v| v.into()),
-                    &YELLOW,
-                ))
-                .map_err(|e| {
-                    format!(
-                        "Could not draw lines connecting track points (below): {:?}",
-                        e
-                    )
-                })?;
+                &YELLOW,
+            ))
+            .map_err(|e| {
+                format!(
+                    "Could not draw lines connecting track points (below): {:?}",
+                    e
+                )
+            })?;
 
-            chart
-                .draw_series(self.marks.signals().iter().filter_map(|pos| {
-                    if bounds.contains(*pos) {
-                        Some(Circle::new(pos.into(), 5, WHITE.filled()))
-                    } else {
-                        None
-                    }
-                }))
-                .map_err(|e| format!("Could not draw track points: {:?}", e))?;
-        }
+        chart
+            .draw_series(self.marks.signals().iter().filter_map(|pos| {
+                let pos = tf.to_spec(pos);
+                if bounds.contains(pos) {
+                    Some(Circle::new(pos.into(), 5, WHITE.filled()))
+                } else {
+                    None
+                }
+            }))
+            .map_err(|e| format!("Could not draw track points: {:?}", e))?;
         if self.display.show_crosshair
             && let Some(crosshair) = &self.interaction.crosshair.get()
             && bounds.contains(*crosshair)

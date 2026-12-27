@@ -15,7 +15,8 @@ use rstrf::{
     async_cache::AsyncCache,
     colormap::Colormap,
     coord::{
-        SpecDataTransform, SpecRelativeToSpecNormalized, plot_area, spec_normalized, spec_relative,
+        SpecDataTransform, SpecRelativeToSpecNormalized, data_relative, plot_area, spec_normalized,
+        spec_relative,
     },
     menu::MenuItem,
     orbit::{self, Site},
@@ -158,14 +159,14 @@ pub enum DisplayMsg {
 pub enum MarksMsg {
     MarkTrackpoints,
     MarkSignals,
-    AddTrackPoint(spec_relative::Point),
-    AddSignal(spec_relative::Point),
-    DeleteMark(MarkAction, spec_relative::Point),
+    AddTrackPoint(data_relative::Point),
+    AddSignal(data_relative::Point),
+    DeleteMark(MarkAction, data_relative::Point),
     DeleteInRect(spec_relative::Rectangle),
     MarkCentroid(spec_relative::Rectangle),
     ClearAll,
     FindSignals,
-    FoundSignals(Vec<spec_relative::Point>),
+    FoundSignals(Vec<data_relative::Point>),
     SaveSignals,
     WriteSignals(String, Option<PathBuf>),
     UpdateSignalSigma(f32),
@@ -384,24 +385,6 @@ impl State {
     }
 
     pub fn update_marks(&mut self, message: MarksMsg, app: &AppShared) -> Task<Message> {
-        // Marks are stored at observed frequencies, which the corrected plot doesn't show, so they
-        // are hidden and can't be edited while correction is on.
-        let edits_marks = matches!(
-            message,
-            MarksMsg::MarkTrackpoints
-                | MarksMsg::MarkSignals
-                | MarksMsg::AddTrackPoint(_)
-                | MarksMsg::AddSignal(_)
-                | MarksMsg::DeleteMark(..)
-                | MarksMsg::DeleteInRect(_)
-                | MarksMsg::MarkCentroid(_)
-                | MarksMsg::ClearAll
-                | MarksMsg::FindSignals
-        );
-        if edits_marks && self.doppler_correction().is_some() {
-            log::debug!("Ignoring {message:?} while Doppler correction is on");
-            return Task::none();
-        }
         match message {
             MarksMsg::MarkTrackpoints => {
                 self.interaction
@@ -431,7 +414,17 @@ impl State {
                 Task::none()
             }
             MarksMsg::DeleteInRect(rect) => {
-                self.marks.retain(|p| !rect.contains(*p));
+                // We borrow &self in the SpecDataTransform, so we can't borrow
+                // it mutably again for a `self.marks.retain`. So we temporarily
+                // take the marks out, then put them back in after the
+                // `retain()` call.
+                let mut marks = std::mem::take(&mut self.marks);
+                let tf = SpecDataTransform::new(
+                    self.doppler_correction()
+                        .map(|dc| dc.pred_shift_hz.as_slice().unwrap()),
+                );
+                marks.retain(|p| !rect.contains(tf.to_spec(p)));
+                self.marks = marks;
                 Task::none()
             }
             MarksMsg::MarkCentroid(rect) => {
@@ -443,8 +436,7 @@ impl State {
                 let centroid = self
                     .spectrogram
                     .as_ref()
-                    .and_then(|spec| signal::centroid(spec, rect))
-                    .map(|p| tf.to_spec(&p));
+                    .and_then(|spec| signal::centroid(spec, rect));
                 self.marks.signals_mut().extend(centroid);
                 Task::none()
             }
@@ -464,15 +456,8 @@ impl State {
                     let track_points = self.marks.track_points().to_vec();
                     let sigma = self.detection.signal_sigma;
                     let track_bw = self.detection.track_bw;
-                    let doppler = self.doppler_correction().cloned();
                     Task::future(async move {
                         tokio::task::spawn_blocking(move || {
-                            let shift = doppler
-                                .as_ref()
-                                .map(|dc| dc.pred_shift_hz.as_slice().unwrap());
-                            let data = SpecDataTransform::new(shift);
-                            let track_points: Vec<_> =
-                                track_points.into_iter().map(|p| data.to_data(&p)).collect();
                             let signals = signal::find_signals(
                                 signal::SignalDetectionMethod::FitTrace { sigma },
                                 &spectrogram,
@@ -489,7 +474,6 @@ impl State {
                                     signals
                                 }
                             };
-                            let signals = signals.into_iter().map(|p| data.to_spec(&p)).collect();
                             MarksMsg::FoundSignals(signals).into()
                         })
                         .await
@@ -1140,12 +1124,12 @@ mod tests {
         rfplot
             .state
             .marks
-            .insert_track_point(spec_relative::Point::new(1.0, 2.0));
+            .insert_track_point(data_relative::Point::new(1.0, 2.0));
         rfplot
             .state
             .marks
             .signals_mut()
-            .push(spec_relative::Point::new(3.0, 4.0));
+            .push(data_relative::Point::new(3.0, 4.0));
         rfplot.state.update_view(ViewMsg::UpdateZoomX(5.0));
 
         let app = AppShared::default();

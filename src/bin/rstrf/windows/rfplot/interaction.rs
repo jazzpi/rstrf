@@ -12,8 +12,8 @@ use iced::{
     mouse,
 };
 use rstrf::coord::{
-    PlotAreaToSpecRelative, ScreenToPlotArea, SpecRelativeToScreen, SpecRelativeToSpecNormalized,
-    plot_area, screen, spec_relative,
+    PlotAreaToSpecRelative, ScreenToPlotArea, SpecDataTransform, SpecRelativeToScreen,
+    SpecRelativeToSpecNormalized, data_relative, plot_area, screen, spec_relative,
 };
 
 use super::{DisplayMsg, MarksMsg, State, ViewMsg, marks::MarkAction};
@@ -137,13 +137,17 @@ impl State {
                         && let Some(spectrogram) = &self.spectrogram
                         && let Some((action, point)) = closest_mark(
                             pos,
+                            self.marks.track_points(),
+                            self.marks.signals(),
+                            &SpecDataTransform::new(
+                                self.doppler_correction()
+                                    .map(|dc| dc.pred_shift_hz.as_slice().unwrap()),
+                            ),
                             &SpecRelativeToScreen::new(
                                 &screen::Size(bounds.size()),
                                 &self.viewport.bounds(),
                                 &spectrogram.bounds(),
                             ),
-                            self.marks.track_points(),
-                            self.marks.signals(),
                         )
                     {
                         return (
@@ -225,14 +229,16 @@ impl State {
                     let Some(spectrogram) = &self.spectrogram else {
                         return (Status::Captured, None);
                     };
-                    let sr_pos = plot_pos
-                        * PlotAreaToSpecRelative::new(
-                            &self.viewport.bounds(),
-                            &spectrogram.bounds(),
-                        );
+                    let sr =
+                        PlotAreaToSpecRelative::new(&self.viewport.bounds(), &spectrogram.bounds());
+                    let dr = SpecDataTransform::new(
+                        self.doppler_correction()
+                            .map(|dc| dc.pred_shift_hz.as_slice().unwrap()),
+                    );
+                    let dr_pos = dr.to_data(&(plot_pos * sr));
                     let msg = match kind {
-                        MarkAction::Trackpoint => MarksMsg::AddTrackPoint(sr_pos).into(),
-                        MarkAction::Signal => MarksMsg::AddSignal(sr_pos).into(),
+                        MarkAction::Trackpoint => MarksMsg::AddTrackPoint(dr_pos).into(),
+                        MarkAction::Signal => MarksMsg::AddSignal(dr_pos).into(),
                     };
                     return (Status::Captured, Some(msg));
                 }
@@ -368,21 +374,23 @@ impl State {
     }
 }
 
-/// Finds the mark (track point or signal) nearest to `pos`, measured in screen pixels via
-/// `sr_to_screen`, and returns it tagged with which collection it belongs to. Returns `None` if
-/// there are no marks, or the nearest is farther than [`DELETE_TOLERANCE_PX`].
+/// Finds the mark (track point or signal) nearest to `pos` (measured in screen
+/// coordinates), and returns it tagged with which collection it belongs to.
+/// Returns `None` if there are no marks, or the nearest is farther than
+/// `DELETE_TOLERANCE_PX`.
 fn closest_mark(
     pos: screen::Point,
-    sr_to_screen: &SpecRelativeToScreen,
-    track_points: &[spec_relative::Point],
-    signals: &[spec_relative::Point],
-) -> Option<(MarkAction, spec_relative::Point)> {
+    track_points: &[data_relative::Point],
+    signals: &[data_relative::Point],
+    spec_data: &SpecDataTransform,
+    spec_screen: &SpecRelativeToScreen,
+) -> Option<(MarkAction, data_relative::Point)> {
     track_points
         .iter()
         .map(|p| (MarkAction::Trackpoint, p))
         .chain(signals.iter().map(|p| (MarkAction::Signal, p)))
         .map(|(action, &point)| {
-            let offset = point * *sr_to_screen - pos;
+            let offset = spec_data.to_spec(&point) * *spec_screen - pos;
             let dist = offset.0.x.hypot(offset.0.y);
             (action, point, dist)
         })
@@ -396,8 +404,20 @@ mod tests {
     use super::*;
     use rstrf::coord::spec_normalized;
 
-    fn pt(x: f32, y: f32) -> spec_relative::Point {
+    fn sr(x: f32, y: f32) -> spec_relative::Point {
         spec_relative::Point::new(x, y)
+    }
+
+    fn sp(x: f32, y: f32) -> screen::Point {
+        screen::Point::new(x, y)
+    }
+
+    fn dr(x: f32, y: f32) -> data_relative::Point {
+        data_relative::Point::new(x, y)
+    }
+
+    fn no_doppler() -> SpecDataTransform<'static> {
+        SpecDataTransform::new(None)
     }
 
     /// A `SpecRelativeToScreen` transform that maps spec-relative coordinates 1:1 onto screen
@@ -411,18 +431,14 @@ mod tests {
             ),
             // y is flipped (screen y grows downward) so an identity x/y mapping needs a
             // negative-height bounds anchored at the top.
-            &spec_relative::Rectangle::new(pt(0.0, 100.0), spec_relative::Size::new(100.0, -100.0)),
+            &spec_relative::Rectangle::new(sr(0.0, 100.0), spec_relative::Size::new(100.0, -100.0)),
         )
-    }
-
-    fn sp(x: f32, y: f32) -> screen::Point {
-        screen::Point::new(x, y)
     }
 
     #[test]
     fn identity_transform_maps_data_to_pixels() {
         // Sanity check that the test fixture really is an identity x/y mapping.
-        let screen = pt(30.0, 40.0) * identity_sr_to_screen();
+        let screen = sr(30.0, 40.0) * identity_sr_to_screen();
         assert!((screen.0.x - 30.0).abs() < 1e-3, "x = {}", screen.0.x);
         assert!((screen.0.y - 40.0).abs() < 1e-3, "y = {}", screen.0.y);
     }
@@ -430,54 +446,81 @@ mod tests {
     #[test]
     fn closest_mark_none_when_no_marks() {
         assert_eq!(
-            closest_mark(sp(50.0, 50.0), &identity_sr_to_screen(), &[], &[]),
+            closest_mark(
+                sp(50.0, 50.0),
+                &[],
+                &[],
+                &no_doppler(),
+                &identity_sr_to_screen(),
+            ),
             None
         );
     }
 
     #[test]
     fn closest_mark_returns_nearest_track_point() {
-        let track_points = [pt(10.0, 10.0), pt(50.0, 50.0)];
+        let track_points = [dr(10.0, 10.0), dr(50.0, 50.0)];
         // Cursor 5 px from the second point, far from the first.
         assert_eq!(
-            closest_mark(sp(53.0, 54.0), &identity_sr_to_screen(), &track_points, &[]),
-            Some((MarkAction::Trackpoint, pt(50.0, 50.0)))
+            closest_mark(
+                sp(53.0, 54.0),
+                &track_points,
+                &[],
+                &no_doppler(),
+                &identity_sr_to_screen()
+            ),
+            Some((MarkAction::Trackpoint, dr(50.0, 50.0)))
         );
     }
 
     #[test]
     fn closest_mark_picks_nearest_across_collections() {
-        let track_points = [pt(10.0, 10.0)];
-        let signals = [pt(12.0, 12.0)];
+        let track_points = [dr(10.0, 10.0)];
+        let signals = [dr(12.0, 12.0)];
         // Cursor nearer the signal than the track point.
         assert_eq!(
             closest_mark(
                 sp(13.0, 13.0),
-                &identity_sr_to_screen(),
                 &track_points,
-                &signals
+                &signals,
+                &no_doppler(),
+                &identity_sr_to_screen(),
             ),
-            Some((MarkAction::Signal, pt(12.0, 12.0)))
+            Some((MarkAction::Signal, dr(12.0, 12.0)))
         );
     }
 
     #[test]
     fn closest_mark_none_when_all_outside_tolerance() {
-        let track_points = [pt(0.0, 0.0)];
+        let track_points = [dr(0.0, 0.0)];
         // ~70 px away, well beyond DELETE_TOLERANCE_PX.
         assert_eq!(
-            closest_mark(sp(50.0, 50.0), &identity_sr_to_screen(), &track_points, &[]),
+            closest_mark(
+                sp(50.0, 50.0),
+                &track_points,
+                &[],
+                &no_doppler(),
+                &identity_sr_to_screen()
+            ),
             None
         );
     }
 
     #[test]
     fn closest_mark_tolerance_is_inclusive() {
-        let signals = [pt(DELETE_TOLERANCE_PX, 0.0)];
+        let signals = [dr(DELETE_TOLERANCE_PX, 0.0)];
         // Exactly DELETE_TOLERANCE_PX away → still deleted.
         assert_eq!(
-            closest_mark(sp(0.0, 0.0), &identity_sr_to_screen(), &[], &signals),
-            Some((MarkAction::Signal, pt(DELETE_TOLERANCE_PX, 0.0)))
+            closest_mark(
+                sp(0.0, 0.0),
+                &[],
+                &signals,
+                &no_doppler(),
+                &identity_sr_to_screen()
+            ),
+            Some((MarkAction::Signal, dr(DELETE_TOLERANCE_PX, 0.0)))
         );
     }
+
+    // TODO: closest_mark() tests with doppler correction
 }
