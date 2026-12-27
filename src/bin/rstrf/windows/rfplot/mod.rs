@@ -15,8 +15,7 @@ use rstrf::{
     async_cache::AsyncCache,
     colormap::Colormap,
     coord::{
-        IndexTransform, SpecDataTransform, SpecNormalizedToSpecRelative,
-        SpecRelativeToSpecNormalized, plot_area, spec_normalized, spec_relative,
+        SpecDataTransform, SpecRelativeToSpecNormalized, plot_area, spec_normalized, spec_relative,
     },
     menu::MenuItem,
     orbit::{self, Site},
@@ -436,12 +435,17 @@ impl State {
                 Task::none()
             }
             MarksMsg::MarkCentroid(rect) => {
-                todo!();
-                // let centroid = self
-                //     .spectrogram
-                //     .as_ref()
-                //     .and_then(|spec| signal::centroid(spec, rect));
-                // self.marks.signals_mut().extend(centroid);
+                let tf = SpecDataTransform::new(
+                    self.doppler_correction()
+                        .map(|dc| dc.pred_shift_hz.as_slice().unwrap()),
+                );
+                let rect = tf.rect_to_data(&rect);
+                let centroid = self
+                    .spectrogram
+                    .as_ref()
+                    .and_then(|spec| signal::centroid(spec, rect))
+                    .map(|p| tf.to_spec(&p));
+                self.marks.signals_mut().extend(centroid);
                 Task::none()
             }
             MarksMsg::ClearAll => {
@@ -463,34 +467,17 @@ impl State {
                     let doppler = self.doppler_correction().cloned();
                     Task::future(async move {
                         tokio::task::spawn_blocking(move || {
-                            let (shift, y_ranges) = match &doppler {
-                                Some(dc) => (
-                                    Some(dc.pred_shift_hz.as_slice().unwrap()),
-                                    Some(dc.y_ranges.clone()),
-                                ),
-                                None => (None, None),
-                            };
-                            let y_ranges = y_ranges.as_deref();
-                            // let shift = doppler.map(|dc| dc.pred_shift_hz.as_slice().unwrap());
+                            let shift = doppler
+                                .as_ref()
+                                .map(|dc| dc.pred_shift_hz.as_slice().unwrap());
                             let data = SpecDataTransform::new(shift);
-                            // let doppler = doppler.map(|dc| dc.y_ranges.clone());
-                            // let doppler = doppler.as_deref();
-                            let idx = IndexTransform::new(
-                                spectrogram.shape(),
-                                spectrogram.bw,
-                                &spectrogram.timestamps,
-                                y_ranges,
-                            );
-                            let track_points: Vec<_> = track_points
-                                .into_iter()
-                                .map(|p| idx.to_observed(&data.to_data(&p)))
-                                .collect();
+                            let track_points: Vec<_> =
+                                track_points.into_iter().map(|p| data.to_data(&p)).collect();
                             let signals = signal::find_signals(
+                                signal::SignalDetectionMethod::FitTrace { sigma },
                                 &spectrogram,
-                                y_ranges,
                                 &track_points,
                                 track_bw,
-                                signal::SignalDetectionMethod::FitTrace { sigma },
                             );
                             let signals = match signals {
                                 Err(e) => {
@@ -502,10 +489,7 @@ impl State {
                                     signals
                                 }
                             };
-                            let signals = signals
-                                .into_iter()
-                                .map(|p| data.to_spec(&idx.to_data(&p)))
-                                .collect();
+                            let signals = signals.into_iter().map(|p| data.to_spec(&p)).collect();
                             MarksMsg::FoundSignals(signals).into()
                         })
                         .await

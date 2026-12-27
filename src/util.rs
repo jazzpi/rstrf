@@ -24,12 +24,12 @@ pub fn minmax(arr: &Array1<f64>) -> (f64, f64) {
     }
 }
 
-/// From a (non-normalized) coordinate, returns the corresponding index in a slice of length `max`,
-/// clamping to the range `[0, max-1]`.
+/// From a (non-normalized) coordinate, returns the corresponding index in a slice of length `len`,
+/// clamping to the range `[0, len-1]`.
 ///
 /// This assumes channel `n` covers the range `[n, n+1)` -- i.e. `value` gets rounded down.
-pub fn idx_clamp(value: f32, max: usize) -> usize {
-    value.floor().clamp(0.0, (max - 1) as f32) as usize
+pub fn idx_clamp(value: f32, len: usize) -> usize {
+    (value.floor().max(0.0) as usize).min(len - 1)
 }
 
 pub fn clip_line(bounds: &Rectangle, a: Point, b: Point) -> Option<(Point, Point)> {

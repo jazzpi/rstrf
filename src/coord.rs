@@ -13,13 +13,12 @@
 //! so just a matrix-vector multiplication. Spectrogram-data is not affine, because the Doppler
 //! correction may be different at each time slice. Data-observed is also not affine, both because
 //! of Doppler correction and missing data/timing inconsistencies etc.
-use chrono::{DateTime, Utc};
-use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
 
 use duplicate::{duplicate, duplicate_item};
 
-use crate::spectrogram::SpectrogramBounds;
+use crate::{spectrogram::SpectrogramBounds, util::idx_clamp};
 
 #[duplicate_item(
     name mod_doc;
@@ -110,7 +109,7 @@ pub mod name {
 }
 
 duplicate! {
-    [name; [screen]; [plot_area]; [spec_normalized]; [spec_relative]; [observed_index]]
+    [name; [screen]; [plot_area]; [spec_normalized]; [spec_relative]; [data_relative]; [observed_index]]
 
     // Point
     impl Sub for name::Point {
@@ -149,7 +148,6 @@ duplicate! {
             name::Vector(self.0.mul(rhs))
         }
     }
-
     #[duplicate_item(
         trait_name fn_name;
         [AddAssign] [add_assign];
@@ -158,6 +156,13 @@ duplicate! {
     impl trait_name<name::Vector> for name::Point {
         fn fn_name(&mut self, rhs: name::Vector) {
             self.0.fn_name(rhs.0);
+        }
+    }
+
+    // Size
+    impl From<name::Vector> for name::Size {
+        fn from(vec: name::Vector) -> Self {
+            Self::new(vec.0.x, vec.0.y)
         }
     }
 
@@ -375,79 +380,60 @@ impl<'a> SpecDataTransform<'a> {
         spec_relative::Point::new(data.0.x, data.0.y - self.offset_at(data.0.x))
     }
 
+    pub fn rect_to_data(&self, spec: &spec_relative::Rectangle) -> data_relative::Rectangle {
+        let tl = self.to_data(&spec_relative::Point(spec.0.position()));
+        let br = self.to_data(&spec_relative::Point(
+            spec.0.position() + spec.0.size().into(),
+        ));
+        let size = br - tl;
+        data_relative::Rectangle::new(tl, size.into())
+    }
+
     fn offset_at(&self, t: f32) -> f32 {
         let Some(freq_shift_hz) = self.freq_shift_hz else {
             return 0.0;
         };
-        freq_shift_hz[slice_index(t, freq_shift_hz.len())] as f32
+        freq_shift_hz[idx_clamp(t, freq_shift_hz.len())] as f32
     }
 }
 
 // Data <-> Observed transform
 #[derive(Clone)]
-pub struct IndexTransform<'a> {
+pub struct IndexTransform {
     nslices: usize,
     nchan: usize,
-    bw: f32,
-    timestamps: &'a [DateTime<Utc>], // TODO: Should we store seconds since start instead? And what about lengths?
-    y_ranges: Option<&'a [Vec2]>,
+    length_sec: f32, // TODO: We should store slice start/end times instead
+    bw_hz: f32,
 }
 
-impl<'a> IndexTransform<'a> {
-    pub fn new(
-        (nslices, nchan): (usize, usize),
-        bw: f32,
-        timestamps: &'a [DateTime<Utc>],
-        y_ranges: Option<&'a [Vec2]>,
-    ) -> Self {
+impl IndexTransform {
+    pub fn new((nslices, nchan): (usize, usize), length_sec: f32, bw_hz: f32) -> Self {
         Self {
             nslices,
             nchan,
-            bw,
-            timestamps,
-            y_ranges,
+            length_sec,
+            bw_hz,
         }
     }
 
     pub fn to_observed(&self, data: &data_relative::Point) -> observed_index::Point {
         // TODO: This should take into account the actual slice lengths
-        let x = data.0.x / self.total_secs() * self.nslices as f32;
-        // TODO: The offset computation doesn't make any sense. `y_ranges` is our own doppler
-        // correction (and spec-normalized). Here we should instead consider the recording's doppler
-        // correction (for SatNOGS-style recordings, which isn't implemented yet...).
-        let offset = self
-            .y_ranges
-            .map(|r| r[slice_index(x, self.nslices)].x)
-            .unwrap_or(0.0);
-        observed_index::Point::new(x, data.0.y / self.bw * self.nchan as f32 - offset)
+        let x = data.0.x / self.length_sec * self.nslices as f32;
+        let y = (data.0.y / self.bw_hz + 0.5) * self.nchan as f32;
+        observed_index::Point::new(x, y)
     }
 
     pub fn to_data(&self, observed: &observed_index::Point) -> data_relative::Point {
         // TODO: This should take into account the actual slice lengths
-        let x = observed.0.x / self.nslices as f32 * self.total_secs();
-        // TODO: DRY with the other direction
-        let offset = self
-            .y_ranges
-            .map(|r| r[slice_index(observed.0.x, self.nslices)].x)
-            .unwrap_or(0.0);
-        let y = (observed.0.y + offset) / self.nchan as f32 * self.bw;
+        let x = observed.0.x / self.nslices as f32 * self.length_sec;
+        let y = (observed.0.y / self.nchan as f32 - 0.5) * self.bw_hz;
         data_relative::Point::new(x, y)
-    }
-
-    fn total_secs(&self) -> f32 {
-        self.timestamps
-            .last()
-            .map(|t| {
-                t.signed_duration_since(self.timestamps.first().unwrap())
-                    .as_seconds_f32()
-            })
-            .unwrap_or(1.0)
     }
 
     pub fn point_to_index(&self, point: observed_index::Point) -> (usize, usize) {
         (
-            slice_index(point.0.x, self.nslices),
-            slice_index(point.0.y, self.nchan),
+            idx_clamp(point.0.x, self.nslices),
+            idx_clamp(point.0.y, self.nchan),
         )
     }
 
@@ -456,21 +442,8 @@ impl<'a> IndexTransform<'a> {
     }
 }
 
-/// From a (non-normalized) coordinate, returns the corresponding index in a slice of length `len`,
-/// clamping to the range `[0, len-1]`.
-fn slice_index(x: f32, len: usize) -> usize {
-    (x.floor().max(0.0) as usize).min(len - 1)
-}
-
-/// Like `slice_index`, but takes a normalized coordinate in `[0, 1]`.
-fn slice_index_norm(x: f32, len: usize) -> usize {
-    slice_index(x * len as f32, len)
-}
-
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
 
     fn screen_size(w: f32, h: f32) -> screen::Size {
@@ -563,52 +536,85 @@ mod tests {
         assert!((result.0.y - 0.65).abs() < 1e-4, "y={}", result.0.y);
     }
 
-    fn timestamps(n: usize, step: i64) -> Vec<DateTime<Utc>> {
-        let start = Utc.timestamp_micros(0).unwrap();
-        (0..n)
-            .map(|i| start + chrono::Duration::milliseconds(i as i64 * step))
-            .collect()
+    #[test]
+    fn data_to_spec_without_doppler_is_identity() {
+        use data_relative::Point as DP;
+        let tf = SpecDataTransform::new(None);
+        let result = tf.to_spec(&DP::new(1.0, 100.0));
+        assert_eq!(result.0.x, 1.0);
+        assert_eq!(result.0.y, 100.0);
+        let result = tf.to_spec(&DP::new(0.5, -50.0));
+        assert_eq!(result.0.x, 0.5);
+        assert_eq!(result.0.y, -50.0);
     }
 
     #[test]
-    fn data_to_observed_applies_offset() {
-        let y_ranges = vec![
-            Vec2::new(0.0, 1.0),
-            Vec2::new(0.1, 1.1),
-            Vec2::new(0.2, 1.2),
-        ];
-        let ts = timestamps(3, 1000);
-        let tf = IndexTransform::new((3, 2), 2.0, &ts, Some(&y_ranges));
-        let p = data_relative::Point::new(1.5, 0.5);
-        let result = tf.to_observed(&p);
-        // index=1.5s/2s*3=2.25=2 -> offset=0.2
-        assert!((result.0.x - 2.25).abs() < 1e-4, "x={}", result.0.x);
-        assert!((result.0.y - 0.3).abs() < 1e-4, "y={}", result.0.y);
+    fn data_to_spec_applies_doppler() {
+        use data_relative::Point as DP;
+        let freq_shift_hz = vec![0.0, 10.0, -5.0, 0.0];
+        let tf = SpecDataTransform::new(Some(&freq_shift_hz));
+        let result = tf.to_spec(&DP::new(0.9, 100.0));
+        assert_eq!(result.0.x, 0.9);
+        assert_eq!(result.0.y, 100.0);
+        let result = tf.to_spec(&DP::new(1.0, 100.0));
+        assert_eq!(result.0.x, 1.0);
+        assert_eq!(result.0.y, 90.0);
+        let result = tf.to_spec(&DP::new(2.0, 100.0));
+        assert_eq!(result.0.x, 2.0);
+        assert_eq!(result.0.y, 105.0);
     }
 
     #[test]
-    fn data_to_observed_with_no_ranges_only_scales() {
-        let ts = timestamps(6, 500);
-        let tf = IndexTransform::new((6, 6), 600.0, &ts, None);
-        let p = data_relative::Point::new(2.0, 300.0);
-        let result = tf.to_observed(&p);
-        // 2.0s / 2.5s * 6 slices = 4.8
-        assert!((result.0.x - 4.8).abs() < 1e-4, "x={}", result.0.x);
-        assert!((result.0.y - 3.0).abs() < 1e-4, "y={}", result.0.y);
+    fn data_to_spec_clamps_to_freq_shift_bounds() {
+        use data_relative::Point as DP;
+        let freq_shift_hz = vec![1.0, 10.0, -5.0, 4.0];
+        let tf = SpecDataTransform::new(Some(&freq_shift_hz));
+        let result = tf.to_spec(&DP::new(-1.0, 100.0));
+        assert_eq!(result.0.x, -1.0);
+        assert_eq!(result.0.y, 99.0);
+        let result = tf.to_spec(&DP::new(4000.0, 100.0));
+        assert_eq!(result.0.x, 4000.0);
+        assert_eq!(result.0.y, 96.0);
     }
 
-    // TODO: Add tests for observed->data
+    #[test]
+    fn data_to_observed_scales_and_translates_freq() {
+        use data_relative::Point as DP;
+        let tf = IndexTransform::new((3, 4), 3.0, 200.0);
+        // edges
+        let result = tf.to_observed(&DP::new(0.0, -100.0));
+        assert_eq!(result.0.y, 0.0);
+        let result = tf.to_observed(&DP::new(0.0, 100.0));
+        assert_eq!(result.0.y, 4.0); // out-of-bounds, will be clamped by point_to_index
+        // mid-point
+        let result = tf.to_observed(&DP::new(0.0, 0.0));
+        assert_eq!(result.0.y, 2.0);
+        // arbitrary point
+        let result = tf.to_observed(&DP::new(1.5, 25.0));
+        assert!((result.0.y - 2.5).abs() < 1e-4, "y={}", result.0.y);
+    }
 
     #[test]
-    fn index_transform_round_trips() {
-        let y_ranges = vec![
-            Vec2::new(0.0, 1.0),
-            Vec2::new(0.1, 1.1),
-            Vec2::new(0.2, 1.2),
-        ];
-        let ts = timestamps(3, 1000);
-        let tf = IndexTransform::new((3, 5), 500.0, &ts, Some(&y_ranges));
-        let p = data_relative::Point::new(1.5, 250.0);
+    fn observed_to_data_scales_bw() {
+        use observed_index::Point as OP;
+        let tf = IndexTransform::new((3, 100), 3.0, 2000.0);
+        // edges
+        let result = tf.to_data(&OP::new(0.0, 0.0));
+        assert_eq!(result.0.y, -1000.0);
+        let result = tf.to_data(&OP::new(0.0, 100.0));
+        assert_eq!(result.0.y, 1000.0);
+        // mid-point
+        let result = tf.to_data(&OP::new(0.0, 50.0));
+        assert_eq!(result.0.y, 0.0);
+        // arbitrary point
+        let result = tf.to_data(&OP::new(0.0, 25.0));
+        assert!((result.0.y - -500.0).abs() < 1e-4, "y={}", result.0.y);
+    }
+
+    #[test]
+    fn data_observed_round_trips() {
+        let tf = IndexTransform::new((6, 5), 3.0, 500.0);
+        let p = data_relative::Point::new(1.5, 0.1);
         let observed_pt = tf.to_observed(&p);
         let roundtrip = tf.to_data(&observed_pt);
         assert!((roundtrip.0.x - p.0.x).abs() < 1e-4, "x={}", roundtrip.0.x);
@@ -618,8 +624,7 @@ mod tests {
     // point_to_index / index_to_point tests
     #[test]
     fn index_transform_roundtrips_from_index() {
-        let ts = timestamps(10, 666);
-        let tf = IndexTransform::new((10, 20), 1000.0, &ts, None);
+        let tf = IndexTransform::new((10, 20), 10.0, 1000.0);
         let points = vec![(0, 0), (9, 19), (5, 10), (1, 18)];
         for (t_idx, f_idx) in points {
             let p = tf.index_to_point(t_idx, f_idx);
@@ -631,8 +636,7 @@ mod tests {
 
     #[test]
     fn index_transform_roundtrips_from_integer_point() {
-        let ts = timestamps(10, 900);
-        let tf = IndexTransform::new((10, 20), 1000.0, &ts, None);
+        let tf = IndexTransform::new((10, 20), 5.0, 1000.0);
         let points = vec![
             observed_index::Point::new(0.0, 0.0),
             observed_index::Point::new(9.0, 19.0),
@@ -649,8 +653,7 @@ mod tests {
 
     #[test]
     fn point_to_index_rounds_down() {
-        let ts = timestamps(10, 1000);
-        let tf = IndexTransform::new((10, 20), 1000.0, &ts, None);
+        let tf = IndexTransform::new((10, 20), 10.0, 1000.0);
         assert_eq!(
             tf.point_to_index(observed_index::Point::new(1.1, 5.1)),
             (1, 5)
@@ -667,8 +670,7 @@ mod tests {
 
     #[test]
     fn point_to_index_clamps_to_bounds() {
-        let ts = timestamps(10, 1000);
-        let tf = IndexTransform::new((10, 20), 1000.0, &ts, None);
+        let tf = IndexTransform::new((10, 20), 10.0, 1000.0);
         let p = observed_index::Point::new(-1.0, -1.0);
         let (t_idx, f_idx) = tf.point_to_index(p);
         assert_eq!(t_idx, 0);

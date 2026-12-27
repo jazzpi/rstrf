@@ -1,10 +1,9 @@
-use glam::Vec2;
 use itertools::Itertools;
 use ndarray::{ArrayView1, s};
 use ndarray_stats::QuantileExt;
 
 use crate::{
-    coord::{IndexTransform, SpecRelativeToSpecNormalized, observed_index, spec_relative},
+    coord::{IndexTransform, data_relative, observed_index},
     spectrogram::Spectrogram,
     util::idx_clamp,
 };
@@ -20,41 +19,50 @@ pub enum SignalDetectionMethod {
 }
 
 /// Finds signals in a spectrogram.
-/// TODO: Should this take & return spec_normalized? `track_bw` is normalized already!
 pub fn find_signals(
-    spectrogram: &Spectrogram,
-    y_ranges: Option<&[Vec2]>,
-    track_points: &[observed_index::Point],
-    track_bw: f32,
     method: SignalDetectionMethod,
-) -> anyhow::Result<Vec<observed_index::Point>> {
-    let shape = spectrogram.shape();
-    let tf = IndexTransform::new(shape, spectrogram.bw, &spectrogram.timestamps, y_ranges);
+    spectrogram: &Spectrogram,
+    track_points: &[data_relative::Point],
+    track_bw_hz: f32,
+) -> anyhow::Result<Vec<data_relative::Point>> {
+    let tf = IndexTransform::new(
+        spectrogram.shape(),
+        spectrogram.length().as_seconds_f32(),
+        spectrogram.bw,
+    );
     let data = spectrogram.data();
-    let (nslices, nchan) = shape;
+    let nchan = spectrogram.nchan;
 
-    // TODO: This will clamp x/y to bounds individually -> might change slope for out-of-bounds
-    // points
-    // let track_points = track_points.iter().map(|p| tf.point_to_index(*p));
-
-    let half_bw = track_bw * 0.5 * nchan as f32;
+    // TODO: can we do this as a coordinate transform?
+    let half_bw = track_bw_hz / spectrogram.bw * 0.5 * nchan as f32;
     let mut signals = Vec::new();
     // We iterate over each pair of track points...
     for (a, b) in track_points.iter().tuple_windows() {
         let dt = b.0.x - a.0.x;
         let df = b.0.y - a.0.y;
         anyhow::ensure!(dt > 0.0, "Track points must be in increasing time order");
-        let slope = df as f32 / dt as f32;
-
-        let a_idx = tf.point_to_index(*a).0;
-        let b_idx = tf.point_to_index(*b).0;
+        let slope = df / dt;
         let at = a.0.x;
         let af = a.0.y;
+
+        // TODO: We convert the whole point even though we only need x
+        let ai = tf.to_observed(a);
+        let bi = tf.to_observed(b);
+        let a_idx = tf.point_to_index(ai).0;
+        let b_idx = tf.point_to_index(bi).0;
+        // ... We iterate over each slice between the two track points...
         for t_idx in a_idx..=b_idx {
             // ... and slice on the frequency axis to the window around the track line...
-            let center_f = af + slope * (t_idx as f32 - at);
-            let fmin = idx_clamp(center_f - half_bw, nchan);
-            let fmax = idx_clamp(center_f + half_bw, nchan);
+            // TODO: We convert the whole point even though we only need x
+            let bottom = tf.to_data(&tf.index_to_point(t_idx, 0));
+            let center_f = af + slope * (bottom.0.x - at);
+            // TODO: We convert the whole point even though we only need y
+            let f = tf
+                .to_observed(&data_relative::Point::new(0.0, center_f))
+                .0
+                .y;
+            let fmin = idx_clamp(f - half_bw, nchan);
+            let fmax = idx_clamp(f + half_bw, nchan);
             let f_range = fmin..=fmax;
             let slice = data.slice(s![t_idx, f_range.clone()]);
 
@@ -67,7 +75,7 @@ pub fn find_signals(
             signals.extend(
                 slice_signals
                     .iter()
-                    .map(|&f_idx| tf.index_to_point(t_idx, f_idx + fmin)),
+                    .map(|&f_idx| tf.to_data(&tf.index_to_point(t_idx, f_idx + fmin))),
             );
         }
     }
@@ -91,24 +99,21 @@ fn find_signals_ft(data: ArrayView1<f32>, sigma_threshold: f32) -> anyhow::Resul
     }
 }
 
-// TODO: Should this take & return spec_normalized?
 pub fn centroid(
     spectrogram: &Spectrogram,
-    y_ranges: Option<&[Vec2]>,
-    rect: observed_index::Rectangle,
-) -> Option<observed_index::Point> {
+    rect: data_relative::Rectangle,
+) -> Option<data_relative::Point> {
     let tf = IndexTransform::new(
         spectrogram.shape(),
+        spectrogram.length().as_seconds_f32(),
         spectrogram.bw,
-        &spectrogram.timestamps,
-        y_ranges,
     );
     let data = spectrogram.data();
 
-    let min_corner = observed_index::Point::new(rect.0.x, rect.0.y);
-    let max_corner = observed_index::Point::new(rect.0.x + rect.0.width, rect.0.y + rect.0.height);
-    let (t_min, f_min) = tf.point_to_index(min_corner);
-    let (t_max, f_max) = tf.point_to_index(max_corner);
+    let min_corner = data_relative::Point::new(rect.0.x, rect.0.y);
+    let max_corner = data_relative::Point::new(rect.0.x + rect.0.width, rect.0.y + rect.0.height);
+    let (t_min, f_min) = tf.point_to_index(tf.to_observed(&min_corner));
+    let (t_max, f_max) = tf.point_to_index(tf.to_observed(&max_corner));
     let t_range = t_min..=t_max;
     let f_range = f_min..=f_max;
 
@@ -128,18 +133,15 @@ pub fn centroid(
         return None;
     }
 
-    Some(observed_index::Point::new(
+    Some(tf.to_data(&observed_index::Point::new(
         t_weighted_sum / weight_sum,
         f_weighted_sum / weight_sum,
-    ))
+    )))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        coord::{IndexTransform, SpecNormalizedToSpecRelative},
-        util::sec_to_duration,
-    };
+    use crate::{coord::IndexTransform, util::sec_to_duration};
 
     use super::*;
     use chrono::{DateTime, NaiveDate, Utc};
@@ -216,57 +218,58 @@ mod tests {
         data[[2, 2]] = 0.0;
         data[[3, 3]] = 0.0;
         data[[4, 4]] = 0.0;
-        let spec = spec_from_db(data, 6.0);
-        let tf = IndexTransform::new(spec.shape(), spec.bw, &spec.timestamps, None);
+        let spec = spec_from_db(data, 600.0);
+        // channels [[-300, -200), [-200, -100), [-100, 0), [0, 100), [100, 200), [200, 300)]
 
-        // t in [0.9, 3.1] -> t_idx in [0, 3] due to rounding. Slope is (6.0 - 0.1) / (3.1 - 0.9) = 2.68:
-        // 0 -> 0.1 - 0.9 * 2.68 = -2.3 -> slice [0, 0] (clamped) -> no sigma, no signal
-        // 1 -> 0.1 + 0.1 * 2.68 = 0.37 -> slice [0, 1] -> signal at (1,1)
-        // 2 -> 0.1 + 1.1 * 2.68 = 3.05 -> slice [1, 3] -> signal at (2,2)
-        // 3 -> 0.1 + 2.1 * 2.68 = 5.73 -> slice [4, 5] -> no signal
+        // b = (250.0 - (-299.9)) / (3.1 - 0.9) = 250.0
+        // t in [0.9, 3.1] -> t_idx in [0, 3] due to rounding:
+        // 0 -> -300 + 0.1 - 0.9 * b = -525 -> slice [-625, -425] -> [0, 0] (clamped) -> no sigma, no signal
+        // 1 -> -300 + 0.1 + 0.1 * b = -275 -> slice [-375, -175] -> [0, 1] (clamped) -> signal at (1,1)
+        // 2 -> -300 + 0.1 + 1.1 * b = -25  -> slice [-125,   75] -> [1, 4] -> signal at (2,2)
+        // 3 -> -300 + 0.1 + 2.1 * b = 225  -> slice [ 125,  225] -> [4, 5] (clamped) -> no signal
         let track_points = vec![
-            observed_index::Point::new(0.9, 0.1),
-            observed_index::Point::new(3.1, 6.0),
+            data_relative::Point::new(0.9, -299.9),
+            data_relative::Point::new(3.1, 250.0),
         ];
-        let track_bw = 1.0 * 2.0 / spec.nchan as f32; // 2 bins wide in normalized coordinates
+        let track_bw = 200.0; // 2 bins wide
         let result = find_signals(
+            SignalDetectionMethod::FitTrace { sigma: 5.0 },
             &spec,
-            None,
             &track_points,
             track_bw,
-            SignalDetectionMethod::FitTrace { sigma: 5.0 },
         )
         .unwrap();
 
         assert_eq!(result.len(), 2);
-        let (t0, f0) = tf.point_to_index(result[0]);
-        let (t1, f1) = tf.point_to_index(result[1]);
+        let tf = IndexTransform::new(spec.shape(), spec.length().as_seconds_f32(), spec.bw);
+        let (t0, f0) = tf.point_to_index(tf.to_observed(&result[0]));
+        let (t1, f1) = tf.point_to_index(tf.to_observed(&result[1]));
         assert_eq!(t0, 1);
         assert_eq!(f0, 1);
         assert_eq!(t1, 2);
         assert_eq!(f1, 2);
     }
 
-    // TODO: tests for find_signals() with doppler shift
+    // TODO: find_signals() with >2 track points
+    // TODO: find_signals() with non-uniform time spacing
 
     #[test]
     fn centroid_of_single_peak_is_at_that_bin() {
         // 5 time slices x 5 channels, all bins at -inf dB (zero linear power) except one.
         let mut data = Array2::from_elem((5, 5), f32::NEG_INFINITY);
         data[[2, 3]] = 0.0; // linear power 1.0
-        let spec = spec_from_db(data, 5.0);
+        let spec = spec_from_db(data, 500.0);
 
-        let rect = observed_index::Rectangle::new(
-            observed_index::Point::new(0.0, 0.0),
-            observed_index::Size::new(5.0, 5.0),
+        let rect = data_relative::Rectangle::new(
+            data_relative::Point::new(0.0, -250.0),
+            data_relative::Size::new(5.0, 500.0),
         );
-        let result = centroid(&spec, None, rect).unwrap();
+        let result = centroid(&spec, rect).unwrap();
 
-        // nt = nf = 5 -> each index corresponds to 1/(5-1) = 1/4 = 0.25 in normalized coordinates
-        // index 2 -> x = 2 * 1/4 = 0.5
-        // index 3 -> y = 3 * 1/4 = 0.75
+        // index 2 -> x = 2 / 5 * 5.0 = 2
+        // index 3 -> y = -250 + 3 / 5 * 500.0 = 50
         assert!((result.0.x - 2.0).abs() < 1e-3, "x = {}", result.0.x);
-        assert!((result.0.y - 3.0).abs() < 1e-3, "y = {}", result.0.y);
+        assert!((result.0.y - 50.0).abs() < 1e-3, "y = {}", result.0.y);
     }
 
     #[test]
@@ -277,15 +280,15 @@ mod tests {
         data[[4, 4]] = 10.0 * 3.0f32.log10(); // linear power 3.0
         let spec = spec_from_db(data, 5.0);
 
-        let rect = observed_index::Rectangle::new(
-            observed_index::Point::new(0.0, 0.0),
-            observed_index::Size::new(5.0, 5.0),
+        let rect = data_relative::Rectangle::new(
+            data_relative::Point::new(0.0, -2.5),
+            data_relative::Size::new(5.0, 5.0),
         );
-        let result = centroid(&spec, None, rect).unwrap();
+        let result = centroid(&spec, rect).unwrap();
 
         // Weighted index = (1*0 + 3*4) / (1+3) = 3.0 for both t and f.
         assert!((result.0.x - 3.0).abs() < 1e-6, "x = {}", result.0.x);
-        assert!((result.0.y - 3.0).abs() < 1e-6, "y = {}", result.0.y);
+        assert!((result.0.y - 0.5).abs() < 1e-6, "y = {}", result.0.y);
     }
 
     #[test]
@@ -293,18 +296,18 @@ mod tests {
         // Peak outside the queried rect must not influence the result.
         let mut data = Array2::from_elem((5, 5), f32::NEG_INFINITY);
         data[[0, 0]] = 0.0; // inside the rect below
-        data[[4, 4]] = 40.0; // huge power, but outside the rect
+        data[[1, 1]] = 40.0; // huge power, but outside the rect
         let spec = spec_from_db(data, 5.0);
 
-        // Rect covering only indices 0..=1 in both dimensions
-        let rect = observed_index::Rectangle::new(
-            observed_index::Point::new(0.0, 0.0),
-            observed_index::Size::new(0.2, 0.2),
+        // Rect covering only index 0 in both dimensions
+        let rect = data_relative::Rectangle::new(
+            data_relative::Point::new(0.0, -2.5),
+            data_relative::Size::new(0.2, 0.2),
         );
-        let result = centroid(&spec, None, rect).unwrap();
+        let result = centroid(&spec, rect).unwrap();
 
         assert!((result.0.x - 0.0).abs() < 1e-6, "x = {}", result.0.x);
-        assert!((result.0.y - 0.0).abs() < 1e-6, "y = {}", result.0.y);
+        assert!((result.0.y - -2.5).abs() < 1e-6, "y = {}", result.0.y);
     }
 
     #[test]
@@ -312,12 +315,10 @@ mod tests {
         let data = Array2::from_elem((5, 5), f32::NEG_INFINITY);
         let spec = spec_from_db(data, 5.0);
 
-        let rect = observed_index::Rectangle::new(
-            observed_index::Point::new(0.0, 0.0),
-            observed_index::Size::new(1.0, 1.0),
+        let rect = data_relative::Rectangle::new(
+            data_relative::Point::new(0.0, -2.5),
+            data_relative::Size::new(5.0, 5.0),
         );
-        assert!(centroid(&spec, None, rect).is_none());
+        assert!(centroid(&spec, rect).is_none());
     }
-
-    // TODO: tests for centroid() with doppler shift
 }
